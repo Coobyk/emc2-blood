@@ -1,0 +1,237 @@
+namespace emc2app
+
+pub fn clickable_ids(state: UiState) -> Vec<str> {
+    let ids: Vec<str> = []
+    for id in [
+        "compose", "commands", "undo", "sidebar:toggle", "privacy:toggle", "modal:close", "toast:dismiss",
+        "today:track", "compose:send", "compose:later", "compose:discard", "compose:template:first",
+        "compose:delay:0", "compose:delay:5", "compose:delay:10", "compose:delay:30",
+        "unsub:confirm", "unsub:cancel", "unsub:reveal",
+        "reader:reply", "reader:replyall", "reader:forward", "reader:archive", "reader:pin",
+        "reader:unread", "reader:handled", "reader:snooze", "reader:tab", "reader:unsubscribe",
+        "reader:close", "reader:track",
+        "snooze:later", "snooze:tomorrow", "snooze:week", "snooze:menu-close", "tabmenu:close",
+        "contacts:add", "contacts:import-preview", "contacts:import-confirm",
+        "cal:prev", "cal:next", "cal:today", "cal:add", "cal:toggle-all-day",
+        "view:save-now",
+        "settings:Accounts", "settings:Inbox", "settings:Sorting", "settings:Templates",
+        "settings:Notifications", "settings:Keyboard", "settings:Privacy", "settings:Appearance", "settings:About",
+        "settings:autopilot", "settings:sound", "settings:privacy-toggle", "settings:mcp",
+        "settings:appearance:light", "settings:appearance:dark", "settings:appearance:system",
+        "settings:density:compact", "settings:density:comfortable",
+        "settings:opening:today", "settings:opening:attention", "settings:opening:inbox",
+        "settings:undo:0", "settings:undo:5", "settings:undo:10", "settings:undo:30",
+        "settings:design:minimal", "settings:design:skeuomorphic", "settings:design:glass",
+        "settings:design:brutalist", "settings:design:soft",
+        "field:search", "field:composeTo", "field:composeCc", "field:composeBcc", "field:composeSubject",
+        "field:composeBody", "field:commands", "field:contactName", "field:contactEmail",
+        "field:eventTitle", "field:eventDate", "field:eventStart", "field:eventEnd",
+        "field:importPath", "field:viewName"
+    ] { ids.push(id.clone()) }
+    for page in ["today", "attention", "inbox", "sent", "archive", "snoozed", "drafts", "scheduled", "handled", "contacts", "calendar", "settings"] {
+        ids.push("nav:${page}")
+    }
+    ids.push("tab:all")
+    for c in emc2.CATEGORIES {
+        ids.push("tab:${c}")
+        ids.push("tabmove:${c}")
+        ids.push("tabteach:${c}")
+    }
+    ids.push("acct:all")
+    for a in state.ws.accounts { ids.push("acct:${a.id}") }
+    for m in visible_messages(state.clone()) { ids.push("row:${m.id}") }
+    for d in visible_drafts(state.clone()) { ids.push("draft:${d.id}") }
+    for v in emc2.pinned_views(state.ws.clone()) { ids.push("view:open:${v.id}") }
+    for c in state.ws.contacts { ids.push("contact:delete:${c.id}") }
+    for c in state.ws.commitments {
+        ids.push("today:done:${c.id}")
+        ids.push("today:reopen:${c.id}")
+        ids.push("today:waiting:${c.id}")
+    }
+    for m in emc2.attention_items(state.ws.clone(), state.nowMs) {
+        ids.push("attn:reply:${m.id}")
+        ids.push("attn:done:${m.id}")
+    }
+    for e in state.ws.events { ids.push("calevent:delete:${e.id}") }
+    for o in state.ws.outbox {
+        ids.push("outbox:submit:${o.id}")
+        ids.push("outbox:cancel:${o.id}")
+        ids.push("outbox:discard:${o.id}")
+    }
+    for c in command_list(state.clone()) { ids.push("cmd:${c.id}") }
+    for d in emc2.month_grid(state.cal_year, state.cal_month) { ids.push("calday:${d}") }
+    ids
+}
+
+priv fn parse_profile(args: Vec<str>) -> Option<str> {
+    let i: u64 = 0u64
+    while i < args.len() {
+        if args[i] == "--profile" && i + 1u64 < args.len() { return .Some(args[i + 1u64].clone()) }
+        i += 1u64
+    }
+    .None
+}
+
+priv fn run_app() -> u8 needs { ui.WindowHost, std.sys.Host } {
+    let profile = emc2.Profile.resolve(parse_profile(std.os.args()))
+    let ws = profile.load_or_seed() catch {
+        _ => {
+            let _ = std.sys.Stdio.eprintln("emc2: could not open the profile vault");
+            return 1u8
+        }
+    }
+    let now = emc2.now_ms()
+    let ws = ws
+    let _ = emc2.release_snoozes(mut ws, now)
+    let _ = emc2.mark_missed(mut ws, now)
+    let _ = emc2.apply_sorting(mut ws)
+    let start_page = match ws.settings.openingView.clone() {
+        "attention" => "attention",
+        "inbox" => "inbox",
+        _ => "today",
+    }
+    let today = emc2.today()
+    let initial = UiState {
+        ws: ws.clone(),
+        page: start_page.clone(),
+        profile: profile.dir.clone(),
+        nowMs: now,
+        cal_year: std.num.parse_i64(today[0..4u64].clone()) ?? 2026i64,
+        cal_month: emc2.parse_u64_or(today[5u64..7u64].clone(), 1u64),
+        cal_selected: today.clone(),
+    }
+    let bounds = bloodui.Bounds.new(bloodui.point(bloodui.px(0.0), bloodui.px(0.0)), bloodui.size(bloodui.px(1280.0), bloodui.px(800.0)))
+    let options = bloodui.WindowOptions { bounds: bloodui.WindowBounds.Windowed { bounds }, title: "Emc²" }
+    let native = bloodui.NativeWindow.open(bloodui.WindowId { value: 1u64 }, options) catch {
+        _ => {
+            let _ = std.sys.Stdio.eprintln("emc2: could not open a window");
+            return 2u8
+        }
+    }
+    let app = bloodui.App.new()
+    let entity = try { app.new_entity(initial)? } catch {
+        _ => { let _ = std.sys.Stdio.eprintln("emc2: could not allocate app state"); app.close(); return 2u8 }
+    }
+    let installed = try { app.set_global(UiBinding { state: entity })?; true } catch { _ => false }
+    if !installed { let _ = std.sys.Stdio.eprintln("emc2: could not install app state"); app.close(); return 2u8 }
+    native.window.set_key_down_handler(.Some(ui_key))
+
+    let running = true
+    while running {
+        let snapshot = app.read(entity) { s => s.clone() } catch { _ => UiState {} }
+        for id in clickable_ids(snapshot) {
+            native.window.on_mouse(bloodui.ElementId.new(id.clone()), ui_click)
+        }
+        let events = native.poll_events(50u64)
+        for ev in events.clone() {
+            if !running { break }
+            let event = ev.clone()
+            match event {
+                .Mouse(m) => { let _ = native.window.dispatch_mouse(m, mut app) }
+                .KeyDown(k) => { let _ = native.window.dispatch_key_down(k, mut app) }
+                .KeyUp(_) => ()
+                .Resize(sz) => { let _ = try { native.window.resize(sz)? } catch { _ => false } }
+                .Focus(_) => ()
+                .Close => { running = false }
+            }
+        }
+        if !running { break }
+        let keep_running = app.update_entity(entity) { state, cx =>
+            let nowMs = emc2.now_ms()
+            state.nowMs = nowMs
+            let save = state.dirtySave
+            if state.pending == "quit" {
+                state.pending = ""
+                let _ = try { cx.notify()? } catch { _ => () }
+                return false
+            }
+            if state.pending == "sync" {
+                state.pending = ""
+                let _ = emc2.release_snoozes(mut state.ws, nowMs)
+                let _ = emc2.tick(mut state.ws, nowMs)
+                let _ = emc2.apply_sorting(mut state.ws)
+                let _ = emc2.run_autopilot(mut state.ws, false)
+                state.ws.lastSync = nowMs
+                state.toast = "Sync complete"
+                state.toast_error = false
+                save = true
+            } else if state.pending == "import-preview" {
+                state.pending = ""
+                let text = std.sys.Fs.read_text(state.import_path.clone()) catch {
+                    _ => { state.toast = "Could not read the contact file"; state.toast_error = true; "" }
+                }
+                if !text.is_empty() {
+                    let account = if state.account.is_empty() {
+                        if state.ws.accounts.len() > 0u64 { state.ws.accounts[0].id.clone() } else { "" }
+                    } else { state.account.clone() }
+                    let preview = emc2.parse_contacts(state.ws.clone(), account, text.clone())
+                    state.import_text = text.clone()
+                    state.import_preview = .Some(preview)
+                    state.toast = "Contact file preview ready"
+                    state.toast_error = false
+                }
+            } else if state.pending == "import-confirm" {
+                state.pending = ""
+                if state.import_preview is .Some(preview) {
+                    let pv = preview.clone()
+                    let added = emc2.import_contacts(mut state.ws, pv, nowMs)
+                    state.toast = "Imported ${added} contact(s)"
+                    state.toast_error = false
+                    state.import_preview = .None
+                    state.import_path = ""
+                    save = true
+                } else {
+                    state.toast = "Preview a contact file first"
+                    state.toast_error = true
+                }
+            } else if state.pending == "backup-note" {
+                state.pending = ""
+                state.toast = "Use emc2 export-backup FILE PASSPHRASE for encrypted backups"
+                state.toast_error = false
+            } else if state.pending == "save-draft" {
+                state.pending = ""
+                let draft = state.compose.clone()
+                let saved = emc2.save_draft(mut state.ws, mut draft, nowMs)
+                state.compose.id = saved.id.clone()
+                save = true
+            } else if state.pending == "search-changed" {
+                state.pending = ""
+            }
+            if state.pending == "" {
+                let released = emc2.release_snoozes(mut state.ws, nowMs)
+                let sent = emc2.tick(mut state.ws, nowMs)
+                if released > 0u64 || sent > 0u64 {
+                    save = true
+                    if sent > 0u64 { state.toast = "Sent ${sent} scheduled message(s)"; state.toast_error = false }
+                }
+            }
+            if save {
+                state.dirtySave = false
+                let p = emc2.Profile { dir: state.profile.clone() }
+                p.save(state.ws.clone()) catch {
+                    _ => { state.toast = "Could not save the profile"; state.toast_error = true }
+                }
+            }
+            let _ = try { cx.notify()? } catch { _ => () }
+            true
+        } catch { _ => true }
+
+        let view_state = app.read(entity) { s => s.clone() } catch { _ => UiState {} }
+        let root_element = root(view_state)
+        let paint = native.window.render(root_element) catch {
+            _ => { let _ = std.sys.Stdio.eprintln("emc2: render failed"); break }
+        }
+        let frame = bloodui.compile_frame(paint.batches, native.window.scale_factor())
+        let _ = native.present(frame)
+        if !keep_running { running = false }
+    }
+    native.close()
+    app.close()
+    0u8
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost } {
+        run_app()
+    }
+}

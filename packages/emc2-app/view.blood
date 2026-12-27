@@ -1,0 +1,743 @@
+namespace emc2app
+
+@derive(Copy)
+pub struct Palette {
+    pub frame: bloodui.Rgba
+    pub pane: bloodui.Rgba
+    pub raised: bloodui.Rgba
+    pub soft: bloodui.Rgba
+    pub ink: bloodui.Rgba
+    pub body: bloodui.Rgba
+    pub muted: bloodui.Rgba
+    pub rule: bloodui.Rgba
+    pub selected: bloodui.Rgba
+    pub accent: bloodui.Rgba
+    pub primary: bloodui.Rgba
+    pub primary_ink: bloodui.Rgba
+    pub danger: bloodui.Rgba
+    pub success: bloodui.Rgba
+    pub warning: bloodui.Rgba
+}
+
+priv fn accent_for(name: str, dark: bool) -> bloodui.Rgba {
+    match name {
+        "green" => if dark { bloodui.rgb(0x63C496) } else { bloodui.rgb(0x1F7A4D) }
+        "purple" => if dark { bloodui.rgb(0xB08BF0) } else { bloodui.rgb(0x6B46C1) }
+        "red" => if dark { bloodui.rgb(0xF28B9C) } else { bloodui.rgb(0xB4233C) }
+        "orange" => if dark { bloodui.rgb(0xE8A861) } else { bloodui.rgb(0xB45309) }
+        _ => if dark { bloodui.rgb(0x529CCA) } else { bloodui.rgb(0x1864B4) }
+    }
+}
+
+pub fn palette(state: UiState) -> Palette {
+    let dark = state.ws.settings.appearance != "light"
+    let accent = accent_for(state.ws.settings.accent.clone(), dark)
+    if dark {
+        Palette {
+            frame: bloodui.rgb(0x141414), pane: bloodui.rgb(0x191919), raised: bloodui.rgb(0x202020),
+            soft: bloodui.rgb(0x252525), ink: bloodui.rgb(0xEDEDED), body: bloodui.rgb(0xE0E0E0),
+            muted: bloodui.rgb(0x9C9C9C), rule: bloodui.rgb(0x282828), selected: bloodui.rgb(0x2A2A2A),
+            accent, primary: accent, primary_ink: bloodui.rgb(0x111111),
+            danger: bloodui.rgb(0xF28B9C), success: bloodui.rgb(0x7FD4A8), warning: bloodui.rgb(0xE8B974),
+        }
+    } else {
+        Palette {
+            frame: bloodui.rgb(0xF7F7F5), pane: bloodui.rgb(0xFFFFFF), raised: bloodui.rgb(0xFFFFFF),
+            soft: bloodui.rgb(0xF1F1EF), ink: bloodui.rgb(0x1F1F1E), body: bloodui.rgb(0x2C2C2A),
+            muted: bloodui.rgb(0x656461), rule: bloodui.rgb(0xEBEBEA), selected: bloodui.rgb(0xEBEBEA),
+            accent, primary: accent, primary_ink: bloodui.rgb(0xFFFFFF),
+            danger: bloodui.rgb(0xB4233C), success: bloodui.rgb(0x216A4C), warning: bloodui.rgb(0x8A5812),
+        }
+    }
+}
+
+priv fn tx(text: str, size: f32, color: bloodui.Rgba) -> bloodui.TextElement {
+    bloodui.text(text.clone()).font_size(bloodui.px(size)).text_color(color)
+}
+
+priv fn el(id: str) -> bloodui.ElementId { bloodui.ElementId.new(id.clone()) }
+
+priv fn btn(id: str, label: str, p: Palette, primary: bool) -> bloodui.Div {
+    let bg = if primary { p.primary } else { p.soft }
+    let fg = if primary { p.primary_ink } else { p.ink }
+    bloodui.div().id(el(id)).flex().flex_row().items_center().justify_center().flex_shrink_0()
+        .h(.Px(28.0)).px(10.0).rounded(6.0).bg(bg).cursor_pointer()
+        .child(tx(label, 12.5, fg))
+}
+
+priv fn chip(id: str, label: str, p: Palette, active: bool) -> bloodui.Div {
+    let bg = if active { p.primary } else { p.soft }
+    let fg = if active { p.primary_ink } else { p.body }
+    bloodui.div().id(el(id)).flex().flex_row().items_center().justify_center().flex_shrink_0()
+        .h(.Px(24.0)).px(9.0).rounded(5.0).bg(bg).cursor_pointer()
+        .child(tx(label, 11.5, fg))
+}
+
+priv fn dot(color: bloodui.Rgba) -> bloodui.Div {
+    bloodui.div().w(.Px(7.0)).h(.Px(7.0)).rounded_full().bg(color).flex_shrink_0()
+}
+
+priv fn spacer() -> bloodui.Div {
+    bloodui.div().flex_1()
+}
+
+pub fn root(state: UiState) -> bloodui.Div {
+    let p = palette(state.clone())
+    let row = bloodui.div().flex().flex_row().size_full().bg(p.frame)
+    row = row.child(sidebar(state.clone(), p))
+    row = row.child(main_area(state, p))
+    row
+}
+
+priv fn nav_item(state: UiState, p: Palette, page: str, label: str, count: u64, shortcut: str) -> bloodui.Div {
+    let active = state.page == page
+    let bg = if active { p.selected } else { p.frame }
+    let item = bloodui.div().id(el("nav:${page}")).flex().flex_row().items_center().w_full().h(.Px(28.0))
+        .px(8.0).gap(6.0).rounded(6.0).bg(bg).cursor_pointer()
+    item = item.child(tx(label, 12.5, if active { p.ink } else { p.body }))
+    item = item.child(spacer())
+    if count > 0u64 { item = item.child(tx("${count}", 11.0, p.muted)) }
+    if !shortcut.is_empty() { item = item.child(tx(shortcut, 10.5, p.muted)) }
+    item
+}
+
+priv fn sidebar(state: UiState, p: Palette) -> bloodui.Div {
+    let col = bloodui.div().flex().flex_col().w(.Px(208.0)).h_full().bg(p.frame).px(8.0).py(8.0).gap(2.0)
+    col = col.child(bloodui.div().flex().flex_row().items_center().h(.Px(34.0)).px(6.0).gap(6.0)
+        .child(tx("Emc²", 17.0, p.ink))
+        .child(tx("Blood", 10.0, p.muted)))
+    let unread = state.ws.inbox_unread_count()
+    col = col.child(nav_item(state.clone(), p, "today", "Today", 0u64, ""))
+    col = col.child(nav_item(state.clone(), p, "attention", "Needs attention", 0u64, ""))
+    col = col.child(nav_item(state.clone(), p, "inbox", "Inbox", unread, "i"))
+    col = col.child(nav_item(state.clone(), p, "sent", "Sent", 0u64, ""))
+    col = col.child(nav_item(state.clone(), p, "archive", "Archive", 0u64, ""))
+    col = col.child(nav_item(state.clone(), p, "snoozed", "Snoozed", 0u64, ""))
+    col = col.child(nav_item(state.clone(), p, "drafts", "Drafts", state.ws.drafts.len(), ""))
+    col = col.child(nav_item(state.clone(), p, "scheduled", "Scheduled", 0u64, ""))
+    col = col.child(nav_item(state.clone(), p, "handled", "Handled", 0u64, ""))
+
+    let pinned = emc2.pinned_views(state.ws.clone())
+    if pinned.len() > 0u64 {
+        col = col.child(bloodui.div().h(.Px(1.0)).w_full().bg(p.rule).my(4.0))
+        for v in pinned {
+            col = col.child(bloodui.div().id(el("view:open:${v.id}")).flex().flex_row().items_center().w_full().h(.Px(26.0))
+                .px(8.0).rounded(6.0).cursor_pointer()
+                .child(tx(v.name.clone(), 12.0, p.body)))
+        }
+    }
+    col = col.child(bloodui.div().h(.Px(1.0)).w_full().bg(p.rule).my(4.0))
+    col = col.child(nav_item(state.clone(), p, "contacts", "Contacts", 0u64, ""))
+    col = col.child(nav_item(state.clone(), p, "calendar", "Calendar", 0u64, ""))
+
+    if state.ws.accounts.len() > 0u64 {
+        col = col.child(bloodui.div().h(.Px(1.0)).w_full().bg(p.rule).my(4.0))
+        col = col.child(bloodui.div().id(el("acct:all")).flex().flex_row().items_center().h(.Px(26.0)).px(8.0)
+            .bg(if state.account.is_empty() { p.selected } else { p.frame }).rounded(6.0).cursor_pointer()
+            .child(tx("All accounts", 12.0, p.body)))
+        let idx: u64 = 1u64
+        for a in state.ws.accounts {
+            let count = state.ws.unread_count(a.id.clone())
+            let active = state.account == a.id
+            col = col.child(bloodui.div().id(el("acct:${a.id}")).flex().flex_row().items_center().h(.Px(26.0)).px(8.0).gap(6.0)
+                .bg(if active { p.selected } else { p.frame }).rounded(6.0).cursor_pointer()
+                .child(tx("${idx}", 10.5, p.muted))
+                .child(tx(a.name.clone(), 12.0, p.body))
+                .child(spacer())
+                .child(tx(if count > 0u64 { "${count}" } else { "" }, 11.0, p.muted)))
+            idx += 1u64
+        }
+    }
+    col = col.child(spacer())
+    col = col.child(bloodui.div().h(.Px(1.0)).w_full().bg(p.rule))
+    col = col.child(nav_item(state.clone(), p, "settings", "Settings", 0u64, ""))
+    col = col.child(bloodui.div().id(el("cmd:sync")).flex().flex_row().items_center().h(.Px(26.0)).px(8.0).rounded(6.0).cursor_pointer()
+        .child(tx("Sync now", 11.5, p.muted)))
+    col
+}
+
+priv fn topbar(state: UiState, p: Palette) -> bloodui.Div {
+    let search_text = if state.editing == "search" { state.field_buf.clone() }
+        else if state.search.is_empty() { "Search mail ( / )".clone() } else { state.search.clone() }
+    let search_color = if state.search.is_empty() && state.editing != "search" { p.muted } else { p.ink }
+    let search = bloodui.div().id(el("field:search")).flex().flex_row().items_center().flex_1()
+        .h(.Px(28.0)).px(10.0).rounded(6.0).bg(p.soft).cursor_pointer()
+        .child(tx(search_text, 12.5, search_color))
+    bloodui.div().flex().flex_row().items_center().h(.Px(40.0)).px(8.0).gap(8.0).bg(p.frame)
+        .child(btn("sidebar:toggle", "☰", p, false))
+        .child(search)
+        .child(btn("commands", "Commands", p, false))
+        .child(btn("compose", "New message", p, true))
+}
+
+priv fn main_area(state: UiState, p: Palette) -> bloodui.Div {
+    let col = bloodui.div().flex().flex_col().flex_1().h_full()
+    col = col.child(topbar(state.clone(), p))
+    if mail_page_name(state.page.clone()) {
+        col = col.child(mail_page(state, p))
+    } else if state.page == "compose" {
+        col = col.child(compose_page(state, p))
+    } else if state.page == "settings" {
+        col = col.child(settings_page(state, p))
+    } else if state.page == "today" {
+        col = col.child(today_page(state, p))
+    } else if state.page == "attention" {
+        col = col.child(attention_page(state, p))
+    } else if state.page == "contacts" {
+        col = col.child(contacts_page(state, p))
+    } else if state.page == "calendar" {
+        col = col.child(calendar_page(state, p))
+    } else if state.page == "commands" {
+        col = col.child(commands_page(state, p))
+    } else if state.page == "scheduled" {
+        col = col.child(scheduled_page(state, p))
+    } else {
+        col = col.child(bloodui.div().flex_1().items_center().justify_center().child(tx("Unknown page", 13.0, p.muted)))
+    }
+    if !state.toast.is_empty() {
+        let fg = if state.toast_error { p.danger } else { p.success }
+        let toast_row = bloodui.div().flex().flex_row().items_center().mx(8.0).pb(8.0).px(12.0).h(.Px(38.0)).gap(10.0)
+            .rounded(8.0).bg(p.raised).border_1().border_color(p.rule)
+            .child(tx(state.toast.clone(), 12.5, p.ink))
+            .child(spacer())
+        if state.undo_message is .Some(_) {
+            toast_row = toast_row.child(btn("undo", "Undo", p, false))
+        }
+        toast_row = toast_row.child(btn("toast:dismiss", "Dismiss", p, false))
+        col = col.child(toast_row)
+    }
+    col
+}
+
+priv fn tab_row(state: UiState, p: Palette) -> bloodui.Div {
+    let row = bloodui.div().flex().flex_row().items_center().h(.Px(36.0)).px(8.0).gap(4.0)
+    row = row.child(chip("tab:all", "All", p, state.tab == "all"))
+    for c in emc2.CATEGORIES {
+        row = row.child(chip("tab:${c}", emc2.category_label(c), p, state.tab == c))
+    }
+    row
+}
+
+priv fn mail_row(state: UiState, m: emc2.Message, p: Palette, compact: bool) -> bloodui.Div {
+    let selected = state.selected == m.id
+    let height = if compact { 42.0 } else { 56.0 }
+    let bg = if selected { p.selected } else { p.pane }
+    let sender_color = p.muted
+    let subject_color = p.body
+    if !m.read { sender_color = p.ink; }
+    let row = bloodui.div().id(el("row:${m.id}")).flex().flex_row().items_center().w_full().h(.Px(height))
+        .px(10.0).gap(8.0).bg(bg).cursor_pointer()
+    row = row.child(if m.read { bloodui.div().w(.Px(7.0)).h(.Px(7.0)).flex_shrink_0() } else { dot(p.accent) })
+    let marks = ""
+    if m.pinned { marks = "P" }
+    if m.important { marks = "${marks}!" }
+    row = row.child(bloodui.div().w(.Px(14.0)).flex_shrink_0().child(tx(marks.clone(), 11.0, p.accent)))
+    let sender = if m.fromName.is_empty() { m.fromEmail.clone() } else { m.fromName.clone() }
+    let middle = bloodui.div().flex().flex_col().flex_1().gap(2.0)
+    middle = middle.child(bloodui.div().flex().flex_row().items_center().gap(6.0)
+        .child(tx(sender, 12.5, sender_color))
+        .child(spacer())
+        .child(tx(emc2.date_time_label(m.date), 10.5, p.muted)))
+    let subj = if m.subject.is_empty() { "(no subject)" } else { m.subject.clone() }
+    middle = middle.child(tx(subj, 12.5, subject_color))
+    if !compact {
+        let preview = if m.snippet.is_empty() { emc2.truncate_text(m.body.clone(), 70u64) } else { emc2.truncate_text(m.snippet.clone(), 70u64) }
+        middle = middle.child(tx(preview, 11.0, p.muted))
+    }
+    row = row.child(middle)
+    if m.attachments.len() > 0u64 { row = row.child(tx("@", 11.0, p.muted)) }
+    if !m.labels.is_empty() { row = row.child(tx(m.labels[0].clone(), 10.5, p.accent)) }
+    row
+}
+
+priv fn drafts_column(state: UiState, p: Palette) -> bloodui.Div {
+    let col = bloodui.div().flex().flex_col().flex_1().bg(p.pane)
+    let drafts = visible_drafts(state.clone())
+    if drafts.len() == 0u64 {
+        return col.child(bloodui.div().flex_1().items_center().justify_center().child(tx("No drafts", 13.0, p.muted)))
+    }
+    for d in drafts {
+        let account = state.ws.account_name(d.accountId.clone())
+        col = col.child(bloodui.div().id(el("draft:${d.id}")).flex().flex_col().w_full().px(12.0).py(8.0).gap(2.0)
+            .cursor_pointer().border_1().border_color(p.rule)
+            .child(bloodui.div().flex().flex_row().gap(6.0)
+                .child(tx(account, 11.5, p.muted))
+                .child(spacer())
+                .child(tx(emc2.date_time_label(d.updatedAt), 10.5, p.muted)))
+            .child(tx(if d.subject.is_empty() { "(no subject)".clone() } else { d.subject.clone() }, 13.0, p.ink))
+            .child(tx("To: ${d.to}", 11.5, p.muted))
+            .child(tx(emc2.truncate_text(d.body.clone(), 80u64), 11.5, p.muted)))
+    }
+    col
+}
+
+priv fn mail_page(state: UiState, p: Palette) -> bloodui.Div {
+    let compact = state.ws.settings.density == "compact"
+    let pane = bloodui.div().flex().flex_col().flex_1().bg(p.pane).rounded(12.0).overflow_hidden().border_1().border_color(p.rule)
+    if state.page == "drafts" {
+        pane = pane.child(drafts_column(state, p))
+    } else {
+        if state.page == "inbox" { pane = pane.child(tab_row(state.clone(), p)) }
+        let messages = visible_messages(state.clone())
+        let list_w = if state.reader_open { 400.0 } else { 0.0 }
+        let list = bloodui.div().flex().flex_col().h_full().min_w(.Px(0.0))
+        if state.reader_open { list = list.w(.Px(list_w)).border_1().border_color(p.rule) }
+        else { list = list.flex_1() }
+        if messages.len() == 0u64 {
+            let empty_label = if !state.search.is_empty() { "No cached mail matches this search" } else { "No mail in this view" }
+            list = list.child(bloodui.div().flex_1().items_center().justify_center().child(tx(empty_label, 13.0, p.muted)))
+        } else {
+            for m in messages { list = list.child(mail_row(state.clone(), m, p, compact)) }
+        }
+        let content = bloodui.div().flex().flex_row().flex_1().min_h(.Px(0.0))
+        content = content.child(list)
+        if state.reader_open {
+            if state.ws.find_message(state.selected.clone()) is .Some(m) {
+                content = content.child(reader_pane(state.clone(), m, p))
+            } else {
+                content = content.child(empty_reader(p))
+            }
+        }
+        pane = pane.child(content)
+    }
+    bloodui.div().flex().flex_col().flex_1().px(8.0).pb(8.0).child(pane)
+}
+
+priv fn empty_reader(p: Palette) -> bloodui.Div {
+    bloodui.div().flex_1().items_center().justify_center().child(tx("Select a message to read", 13.0, p.muted))
+}
+
+priv fn small_btn_row(p: Palette, labels: Vec<(str, str)>) -> bloodui.Div {
+    let row = bloodui.div().flex().flex_row().gap(6.0)
+    for (id, label) in labels { row = row.child(btn(id.clone(), label.clone(), p, false)) }
+    row
+}
+
+priv fn reader_pane(state: UiState, m: emc2.Message, p: Palette) -> bloodui.Div {
+    let masked = state.ws.settings.privacy
+    let display = if masked { emc2.masked_message(state.ws.clone(), m.clone()) } else { m.clone() }
+    let privacy_note = if masked { "Privacy on" } else { "Privacy" }
+    let privacy_color = if masked { p.accent } else { p.ink }
+    let body_text = if masked { emc2.visible_body(state.ws.clone(), m.clone(), true) } else { m.body.clone() }
+    if body_text.trim().is_empty() { body_text = m.snippet.clone() }
+    let col = bloodui.div().flex().flex_col().flex_1().min_w(.Px(0.0)).px(18.0).py(12.0).gap(8.0).overflow_hidden()
+    col = col.child(bloodui.div().flex().flex_row().items_center().gap(8.0)
+        .child(tx(display.subject.clone(), 18.0, p.ink))
+        .child(spacer())
+        .child(bloodui.div().id(el("privacy:toggle")).flex().flex_row().items_center().h(.Px(24.0)).px(8.0).rounded(5.0).bg(p.soft).cursor_pointer()
+            .child(tx(privacy_note, 11.0, privacy_color))))
+    let from_line = if masked { "${display.fromName} <${display.fromEmail}>".clone() } else { "${m.fromName} <${m.fromEmail}>".clone() }
+    col = col.child(tx(from_line, 12.0, p.muted))
+    col = col.child(tx("To: ${display.to}   ${emc2.date_time_label(m.date)}", 11.0, p.muted))
+    if masked && state.ws.settings.privacy {
+        col = col.child(tx("Personal information is hidden. Quote text and images are hidden.", 11.0, p.muted))
+    }
+    let actions = bloodui.div().flex().flex_row().gap(6.0)
+    actions = actions.child(btn("reader:reply", "Reply", p, true))
+    actions = actions.child(btn("reader:replyall", "Reply all", p, false))
+    actions = actions.child(btn("reader:forward", "Forward", p, false))
+    actions = actions.child(btn("reader:archive", "Archive", p, false))
+    actions = actions.child(btn("reader:pin", if m.pinned { "Unpin" } else { "Pin" }, p, false))
+    actions = actions.child(btn("reader:snooze", "Snooze", p, false))
+    if m.unsubscribe is .Some(_) { actions = actions.child(btn("reader:unsubscribe", "Unsubscribe", p, false)) }
+    actions = actions.child(btn("reader:unread", "Mark unread", p, false))
+    actions = actions.child(btn("reader:handled", "Mark handled", p, false))
+    actions = actions.child(btn("reader:track", "Track", p, false))
+    actions = actions.child(btn("reader:tab", "Move to tab", p, false))
+    col = col.child(actions)
+
+    if state.snooze_menu {
+        let menu = bloodui.div().flex().flex_row().items_center().gap(6.0).px(8.0).py(6.0).rounded(6.0).bg(p.soft)
+        menu = menu.child(tx("Snooze until:", 11.5, p.muted))
+        menu = menu.child(btn("snooze:later", "Later today", p, false))
+        menu = menu.child(btn("snooze:tomorrow", "Tomorrow", p, false))
+        menu = menu.child(btn("snooze:week", "Next week", p, false))
+        menu = menu.child(btn("snooze:menu-close", "Cancel", p, false))
+        col = col.child(menu)
+    }
+    if state.tab_menu {
+        let menu = bloodui.div().flex().flex_col().gap(4.0).px(8.0).py(6.0).rounded(6.0).bg(p.soft)
+        let row = bloodui.div().flex().flex_row().gap(4.0)
+        for c in emc2.CATEGORIES { row = row.child(chip("tabmove:${c}", emc2.category_label(c), p, false)) }
+        menu = menu.child(tx("Move this message to", 11.5, p.muted)).child(row)
+        let teach = bloodui.div().flex().flex_row().gap(4.0)
+        for c in emc2.CATEGORIES { teach = teach.child(chip("tabteach:${c}", "${emc2.category_label(c)} + teach", p, false)) }
+        menu = menu.child(tx("Also apply to future mail from this sender", 11.5, p.muted)).child(teach)
+        menu = menu.child(btn("tabmenu:close", "Cancel", p, false))
+        col = col.child(menu)
+    }
+    if state.unsub_menu {
+        let action = state.unsub_action ?? emc2.UnsubAction.None
+        let dest = emc2.action_destination(action.clone())
+        let panel = bloodui.div().flex().flex_col().gap(4.0).px(8.0).py(6.0).rounded(6.0).bg(p.soft)
+        panel = panel.child(tx("Review unsubscribe destination", 12.0, p.ink))
+        panel = panel.child(tx(if state.privacy_reveal || !masked { dest.clone() } else { "Hidden while Privacy is on".clone() }, 11.5, p.muted))
+        panel = panel.child(tx(emc2.outcome_label(action.clone()), 11.0, p.muted))
+        let row = bloodui.div().flex().flex_row().gap(6.0)
+        if masked { row = row.child(btn("unsub:reveal", "Reveal", p, false)) }
+        row = row.child(btn("unsub:confirm", "Confirm", p, true)).child(btn("unsub:cancel", "Cancel", p, false))
+        panel = panel.child(row)
+        col = col.child(panel)
+    }
+    if m.attachments.len() > 0u64 {
+        let atts = bloodui.div().flex().flex_col().gap(2.0)
+        for a in m.attachments { atts = atts.child(tx("Attachment: ${emc2.attachment_label(a.clone())}", 11.5, p.muted)) }
+        col = col.child(atts)
+    }
+    col = col.child(bloodui.div().h(.Px(1.0)).w_full().bg(p.rule))
+    col = col.child(bloodui.div().flex().flex_col().w_full().child(tx(body_text, 14.5, p.body)))
+    col
+}
+
+priv fn compose_field(state: UiState, p: Palette, field: str, label: str, value: str, placeholder: str) -> bloodui.Div {
+    let editing = state.editing == field
+    let text = if editing { state.field_buf.clone() } else if value.is_empty() { placeholder.clone() } else { value.clone() }
+    let color = if value.is_empty() && !editing { p.muted } else { p.ink }
+    let border = if editing { p.accent } else { p.rule }
+    bloodui.div().flex().flex_row().items_center().w_full().gap(8.0)
+        .child(bloodui.div().w(.Px(64.0)).child(tx(label, 11.5, p.muted)))
+        .child(bloodui.div().id(el("field:${field}")).flex().flex_row().items_center().flex_1().min_h(.Px(30.0))
+            .px(8.0).rounded(5.0).bg(p.soft).border_1().border_color(border).cursor_pointer()
+            .child(tx(text, 12.5, color)))
+}
+
+priv fn compose_page(state: UiState, p: Palette) -> bloodui.Div {
+    let account_name = state.ws.account_name(state.compose.accountId.clone())
+    let col = bloodui.div().flex().flex_col().flex_1().mx(8.0).pb(8.0).px(18.0).py(14.0).gap(8.0)
+        .bg(p.pane).rounded(12.0).border_1().border_color(p.rule)
+    col = col.child(bloodui.div().flex().flex_row().items_center().gap(8.0)
+        .child(tx("New message", 18.0, p.ink))
+        .child(spacer())
+        .child(btn("compose:discard", "Close", p, false)))
+    col = col.child(tx("From: ${account_name}", 12.0, p.muted))
+    col = col.child(compose_field(state.clone(), p, "composeTo", "To", state.compose.to.clone(), "name@example.test"))
+    col = col.child(compose_field(state.clone(), p, "composeCc", "Cc", state.compose.cc.clone(), ""))
+    col = col.child(compose_field(state.clone(), p, "composeBcc", "Bcc", state.compose.bcc.clone(), ""))
+    col = col.child(compose_field(state.clone(), p, "composeSubject", "Subject", state.compose.subject.clone(), "Subject"))
+    let tpl_row = bloodui.div().flex().flex_row().items_center().gap(6.0)
+    tpl_row = tpl_row.child(tx("Templates:", 11.5, p.muted))
+    if state.ws.templates.len() > 0u64 { tpl_row = tpl_row.child(btn("compose:template:first", state.ws.templates[0].name.clone(), p, false)) }
+    tpl_row = tpl_row.child(spacer())
+    tpl_row = tpl_row.child(tx("Undo delay:", 11.0, p.muted))
+    for d in [0u64, 5u64, 10u64, 30u64] {
+        tpl_row = tpl_row.child(chip("compose:delay:${d}", "${d}s", p, state.ws.settings.undoDelay == d))
+    }
+    col = col.child(tpl_row)
+    let body_text = if state.editing == "composeBody" { state.field_buf.clone() }
+        else if state.compose.body.is_empty() { "Write your message...".clone() } else { state.compose.body.clone() }
+    let body_color = if state.compose.body.is_empty() && state.editing != "composeBody" { p.muted } else { p.body }
+    let body_border = if state.editing == "composeBody" { p.accent } else { p.rule }
+    col = col.child(bloodui.div().id(el("field:composeBody")).flex().flex_col().flex_1().min_h(.Px(180.0))
+        .p(10.0).rounded(8.0).bg(p.soft).border_1().border_color(body_border).cursor_pointer()
+        .child(tx(body_text, 14.0, body_color)))
+    let actions = bloodui.div().flex().flex_row().items_center().gap(8.0)
+    actions = actions.child(btn("compose:send", "Send", p, true))
+    actions = actions.child(btn("compose:later", "Send later (1 hour)", p, false))
+    actions = actions.child(spacer())
+    actions = actions.child(tx("Draft sends after the undo delay; Undo restores the draft.", 11.0, p.muted))
+    col = col.child(actions)
+    col
+}
+
+priv fn setting_row(label: str, value: str, p: Palette) -> bloodui.Div {
+    bloodui.div().flex().flex_row().items_center().w_full().gap(10.0).py(4.0)
+        .child(bloodui.div().w(.Px(240.0)).child(tx(label, 12.5, p.body)))
+        .child(tx(value, 12.0, p.muted))
+}
+
+priv fn settings_rail(state: UiState, p: Palette) -> bloodui.Div {
+    let sections = ["Accounts", "Inbox", "Sorting", "Templates", "Notifications", "Keyboard", "Privacy", "Appearance", "About"]
+    let col = bloodui.div().flex().flex_col().w(.Px(200.0)).h_full().px(8.0).py(10.0).gap(2.0).bg(p.pane).border_1().border_color(p.rule)
+    for s in sections {
+        let active = state.settings_section == s
+        col = col.child(bloodui.div().id(el("settings:${s}")).flex().flex_row().items_center().h(.Px(30.0)).px(8.0)
+            .rounded(6.0).bg(if active { p.selected } else { p.pane }).cursor_pointer()
+            .child(tx(s, 12.5, if active { p.ink } else { p.body })))
+    }
+    col
+}
+
+priv fn settings_content(state: UiState, p: Palette) -> bloodui.Div {
+    let col = bloodui.div().flex().flex_col().flex_1().px(18.0).py(14.0).gap(8.0)
+    let section = state.settings_section.clone()
+    col = col.child(tx(section.clone(), 18.0, p.ink))
+    if section == "Accounts" {
+        for a in state.ws.accounts {
+            col = col.child(bloodui.div().flex().flex_col().gap(2.0).py(4.0)
+                .child(tx("${a.name}  <${a.address}>", 13.0, p.ink))
+                .child(tx("Provider: ${a.provider}  unread: ${state.ws.unread_count(a.id.clone())}", 11.5, p.muted)))
+        }
+        col = col.child(tx("Connect or rename accounts from the CLI or the account setup flow. Local accounts sync through the profile vault.", 11.5, p.muted))
+    } else if section == "Inbox" {
+        let row = bloodui.div().flex().flex_row().gap(6.0)
+        row = row.child(chip("settings:opening:today", "Today", p, state.ws.settings.openingView == "today"))
+        row = row.child(chip("settings:opening:attention", "Needs attention", p, state.ws.settings.openingView == "attention"))
+        row = row.child(chip("settings:opening:inbox", "Inbox", p, state.ws.settings.openingView == "inbox"))
+        col = col.child(tx("Opening view", 12.0, p.muted)).child(row)
+        col = col.child(bloodui.div().flex().flex_row().gap(8.0).items_center()
+            .child(tx("Inbox autopilot (off by default; skips first import)", 12.5, p.body))
+            .child(btn("settings:autopilot", if state.ws.settings.autopilotEnabled { "On" } else { "Off" }, p, state.ws.settings.autopilotEnabled)))
+    } else if section == "Sorting" {
+        col = col.child(tx("Taught sender rules", 12.0, p.muted))
+        if state.ws.rules.len() == 0u64 { col = col.child(tx("No rules yet. Use Move to tab and teach in a message.", 11.5, p.muted)) }
+        for r in state.ws.rules {
+            let status = if r.enabled { "on" } else { "paused" }
+            col = col.child(setting_row("Sender ${r.sender} -> ${emc2.category_label(r.tab.clone())}", "${r.accountId}  ${status}", p))
+        }
+        col = col.child(tx("Local sorting classifies mail by sender, subject and preview. Sender rules win over automatic sorting.", 11.5, p.muted))
+    } else if section == "Templates" {
+        for t in state.ws.templates { col = col.child(setting_row("Template: ${t.name}", emc2.truncate_text(t.body.clone(), 60u64), p)) }
+        for s in state.ws.signatures { col = col.child(setting_row("Signature for ${state.ws.account_name(s.accountId.clone())}", emc2.truncate_text(s.body.clone(), 60u64), p)) }
+    } else if section == "Notifications" {
+        col = col.child(bloodui.div().flex().flex_row().items_center().gap(8.0)
+            .child(tx("Notification sound", 12.5, p.body))
+            .child(btn("settings:sound", if state.ws.settings.notifySound { "On" } else { "Off" }, p, state.ws.settings.notifySound)))
+        col = col.child(tx("New unread arrivals appear as in-app toasts after the initial import. Errors stay until dismissed.", 11.5, p.muted))
+    } else if section == "Keyboard" {
+        for (key, label) in [("j / k", "Move selection"), ("o / Enter", "Open message"), ("Esc", "Close reader"), ("i", "Inbox"), ("/", "Search"), ("c", "Compose"), ("r / a / f", "Reply / Reply all / Forward"), ("e", "Archive"), ("b", "Snooze"), ("s", "Pin"), ("u", "Read/unread"), ("h", "Handled"), ("Cmd/Ctrl+K", "Commands")] {
+            col = col.child(setting_row(key.clone(), label.clone(), p))
+        }
+    } else if section == "Privacy" {
+        col = col.child(bloodui.div().flex().flex_row().items_center().gap(8.0)
+            .child(tx("Privacy mode (masks names, addresses and quoted text)", 12.5, p.body))
+            .child(btn("settings:privacy-toggle", if state.ws.settings.privacy { "On" } else { "Off" }, p, state.ws.settings.privacy)))
+        col = col.child(tx("Privacy keeps stored data unchanged. Image links containing private names remain blocked.", 11.5, p.muted))
+        col = col.child(tx("Privacy words: ${state.ws.privacyWords.len()}", 11.5, p.muted))
+    } else if section == "Appearance" {
+        let mode = bloodui.div().flex().flex_row().gap(6.0)
+        mode = mode.child(chip("settings:appearance:system", "System", p, state.ws.settings.appearance == "system"))
+        mode = mode.child(chip("settings:appearance:light", "Light", p, state.ws.settings.appearance == "light"))
+        mode = mode.child(chip("settings:appearance:dark", "Dark", p, state.ws.settings.appearance == "dark"))
+        col = col.child(tx("Mode", 12.0, p.muted)).child(mode)
+        let density = bloodui.div().flex().flex_row().gap(6.0)
+        density = density.child(chip("settings:density:compact", "Compact", p, state.ws.settings.density == "compact"))
+        density = density.child(chip("settings:density:comfortable", "Comfortable", p, state.ws.settings.density == "comfortable"))
+        col = col.child(tx("Density", 12.0, p.muted)).child(density)
+        let design = bloodui.div().flex().flex_row().gap(6.0)
+        for name in ["minimal", "skeuomorphic", "glass", "brutalist", "soft"] {
+            design = design.child(chip("settings:design:${name}", name.clone(), p, state.ws.settings.designSystem == name))
+        }
+        col = col.child(tx("Design system", 12.0, p.muted)).child(design)
+    } else if section == "About" {
+        col = col.child(tx("Emc² Blood port 0.5.1", 13.0, p.ink))
+        col = col.child(tx("Profile: ${state.profile}", 11.5, p.muted))
+        col = col.child(tx("Vault: AES-256-GCM encrypted JSON; key file in the profile (weaker-protection local fallback)", 11.5, p.muted))
+        col = col.child(tx("Messages: ${state.ws.messages.len()}  Accounts: ${state.ws.accounts.len()}  Drafts: ${state.ws.drafts.len()}", 11.5, p.muted))
+        col = col.child(bloodui.div().flex().flex_row().items_center().gap(8.0)
+            .child(tx("MCP endpoint (off by default; drafts only)", 12.5, p.body))
+            .child(btn("settings:mcp", if state.ws.settings.mcpEnabled { "On" } else { "Off" }, p, state.ws.settings.mcpEnabled)))
+        col = col.child(tx("Encrypted backups use the CLI export-backup / import-backup commands.", 11.5, p.muted))
+    } else {
+        col = col.child(tx("Select a section", 12.0, p.muted))
+    }
+    col
+}
+
+priv fn settings_page(state: UiState, p: Palette) -> bloodui.Div {
+    bloodui.div().flex().flex_row().flex_1().mx(8.0).pb(8.0).gap(8.0)
+        .child(settings_rail(state.clone(), p))
+        .child(bloodui.div().flex().flex_col().flex_1().bg(p.pane).rounded(12.0).border_1().border_color(p.rule)
+            .child(settings_content(state, p)))
+}
+
+priv fn today_page(state: UiState, p: Palette) -> bloodui.Div {
+    let counts = emc2.today_counts(state.ws.clone())
+    let col = bloodui.div().flex().flex_col().flex_1().mx(8.0).pb(8.0).px(18.0).py(14.0).gap(8.0)
+        .bg(p.pane).rounded(12.0).border_1().border_color(p.rule)
+    col = col.child(bloodui.div().flex().flex_row().items_center().gap(10.0)
+        .child(tx("Today", 18.0, p.ink))
+        .child(tx("${counts.0} open  ${counts.1} waiting  ${counts.2} completed", 11.5, p.muted))
+        .child(spacer())
+        .child(btn("today:track", "Track selected message", p, false)))
+    for (key, title) in [("open", "Open"), ("waiting", "Waiting"), ("completed", "Completed")] {
+        col = col.child(tx(title.clone(), 12.0, p.muted))
+        let items = emc2.commitments_in(state.ws.clone(), key.clone())
+        if items.len() == 0u64 { col = col.child(tx("Nothing here", 11.5, p.muted)) }
+        for c in items {
+            let row = bloodui.div().flex().flex_row().items_center().w_full().gap(8.0).px(8.0).py(6.0)
+                .rounded(6.0).bg(p.soft)
+                .child(tx(c.title.clone(), 13.0, p.ink))
+                .child(tx(c.reason.clone(), 11.0, p.muted))
+                .child(spacer())
+            if !c.sourceMessageId.is_empty() { row = row.child(btn("row:${c.sourceMessageId}", "Open mail", p, false)) }
+            if key == "completed" {
+                row = row.child(btn("today:reopen:${c.id}", "Reopen", p, false))
+            } else {
+                if key == "open" { row = row.child(btn("today:waiting:${c.id}", "Waiting", p, false)) }
+                row = row.child(btn("today:done:${c.id}", "Complete", p, true))
+            }
+            col = col.child(row)
+        }
+    }
+    col
+}
+
+priv fn attention_page(state: UiState, p: Palette) -> bloodui.Div {
+    let col = bloodui.div().flex().flex_col().flex_1().mx(8.0).pb(8.0).px(18.0).py(14.0).gap(8.0)
+        .bg(p.pane).rounded(12.0).border_1().border_color(p.rule)
+    col = col.child(tx("Needs attention", 18.0, p.ink))
+    col = col.child(tx("Unread inbox mail that looks like it needs action. Local triage; no AI provider required.", 11.5, p.muted))
+    let items = emc2.attention_items(state.ws.clone(), state.nowMs)
+    if items.len() == 0u64 { col = col.child(tx("Nothing needs attention right now.", 12.0, p.muted)) }
+    for m in items {
+        let row = bloodui.div().flex().flex_row().items_center().w_full().gap(8.0).px(8.0).py(6.0).rounded(6.0).bg(p.soft)
+            .child(bloodui.div().flex().flex_col().flex_1()
+                .child(tx(m.subject.clone(), 13.0, p.ink))
+                .child(tx("${m.fromName} <${m.fromEmail}> - ${emc2.attention_reason(m.clone())}", 11.5, p.muted)))
+            .child(btn("attn:reply:${m.id}", "Reply", p, true))
+            .child(btn("row:${m.id}", "Open", p, false))
+            .child(btn("attn:done:${m.id}", "Done", p, false))
+        col = col.child(row)
+    }
+    col
+}
+
+priv fn contacts_page(state: UiState, p: Palette) -> bloodui.Div {
+    let col = bloodui.div().flex().flex_col().flex_1().mx(8.0).pb(8.0).px(18.0).py(14.0).gap(8.0)
+        .bg(p.pane).rounded(12.0).border_1().border_color(p.rule)
+    col = col.child(tx("Contacts", 18.0, p.ink))
+    let form = bloodui.div().flex().flex_row().items_center().gap(6.0)
+    form = form.child(bloodui.div().id(el("field:contactName")).flex().items_center().w(.Px(180.0)).h(.Px(30.0)).px(8.0).rounded(5.0).bg(p.soft).cursor_pointer()
+        .child(tx(if state.editing == "contactName" { state.field_buf.clone() } else if state.contact_name.is_empty() { "Name".clone() } else { state.contact_name.clone() }, 12.0, p.ink)))
+    form = form.child(bloodui.div().id(el("field:contactEmail")).flex().items_center().w(.Px(220.0)).h(.Px(30.0)).px(8.0).rounded(5.0).bg(p.soft).cursor_pointer()
+        .child(tx(if state.editing == "contactEmail" { state.field_buf.clone() } else if state.contact_email.is_empty() { "email@example.test".clone() } else { state.contact_email.clone() }, 12.0, p.ink)))
+    form = form.child(btn("contacts:add", "Add contact", p, true))
+    col = col.child(form)
+    col = col.child(tx("Saved contacts", 12.0, p.muted))
+    for c in state.ws.contacts {
+        col = col.child(bloodui.div().flex().flex_row().items_center().gap(8.0).px(8.0).py(4.0).rounded(6.0).bg(p.soft)
+            .child(tx("${c.name} <${c.email}>", 12.5, p.ink))
+            .child(tx(state.ws.account_name(c.accountId.clone()), 11.0, p.muted))
+            .child(spacer())
+            .child(btn("contact:delete:${c.id}", "Delete", p, false)))
+    }
+    col = col.child(tx("Recent recipients", 12.0, p.muted))
+    let recents = emc2.recent_recipients(state.ws.clone(), state.account.clone(), 10u64)
+    if recents.len() == 0u64 { col = col.child(tx("No sent mail yet", 11.5, p.muted)) }
+    for r in recents { col = col.child(tx("${r.name} <${r.email}>", 12.0, p.body)) }
+    col = col.child(tx("Import contacts (CSV or vCard)", 12.0, p.muted))
+    let imp = bloodui.div().flex().flex_row().items_center().gap(6.0)
+    imp = imp.child(bloodui.div().id(el("field:importPath")).flex().items_center().flex_1().h(.Px(30.0)).px(8.0).rounded(5.0).bg(p.soft).cursor_pointer()
+        .child(tx(if state.editing == "importPath" { state.field_buf.clone() } else if state.import_path.is_empty() { "Path to .csv or .vcf".clone() } else { state.import_path.clone() }, 12.0, p.ink)))
+    imp = imp.child(btn("contacts:import-preview", "Preview", p, false))
+    imp = imp.child(btn("contacts:import-confirm", "Import", p, true))
+    col = col.child(imp)
+    if state.import_preview is .Some(preview) {
+        col = col.child(tx("Preview: ${preview.contacts.len()} new, ${preview.duplicates} duplicate, ${preview.skipped} skipped", 11.5, p.accent))
+        for c in preview.contacts { col = col.child(tx("  ${c.name} <${c.email}>", 11.5, p.muted)) }
+    }
+    col
+}
+
+priv fn calendar_page(state: UiState, p: Palette) -> bloodui.Div {
+    let col = bloodui.div().flex().flex_col().flex_1().mx(8.0).pb(8.0).px(16.0).py(12.0).gap(8.0)
+        .bg(p.pane).rounded(12.0).border_1().border_color(p.rule)
+    let header = bloodui.div().flex().flex_row().items_center().gap(8.0)
+    header = header.child(tx("Calendar", 18.0, p.ink))
+    header = header.child(spacer())
+    header = header.child(btn("cal:prev", "<", p, false))
+    header = header.child(tx(emc2.month_label(state.cal_year, state.cal_month), 14.0, p.ink))
+    header = header.child(btn("cal:next", ">", p, false))
+    header = header.child(btn("cal:today", "Today", p, false))
+    col = col.child(header)
+    let week = bloodui.div().flex().flex_row().gap(2.0)
+    for d in ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"] { week = week.child(bloodui.div().flex_1().items_center().child(tx(d.clone(), 11.0, p.muted))) }
+    col = col.child(week)
+    let grid = emc2.month_grid(state.cal_year, state.cal_month)
+    let ym = "${state.cal_year}-${emc2.pad2(state.cal_month)}"
+    let r: u64 = 0u64
+    while r < 6u64 {
+        let week_row = bloodui.div().flex().flex_row().gap(2.0)
+        for c in 0..7u64 {
+            let date = grid[r * 7u64 + c].clone()
+            let in_month = date.starts_with(ym.clone())
+            let selected = state.cal_selected == date
+            let events = emc2.events_for_date(state.ws.clone(), date.clone())
+            let cell = bloodui.div().id(el("calday:${date}")).flex().flex_col().flex_1().min_h(.Px(54.0)).p(4.0)
+                .rounded(5.0).bg(if selected { p.selected } else { if in_month { p.pane } else { p.soft } })
+                .border_1().border_color(p.rule).cursor_pointer()
+                .child(tx(date[8u64..10u64].clone(), 11.5, if in_month { p.body } else { p.muted }))
+            if events.len() > 0u64 { cell = cell.child(tx("${events.len()} event(s)", 9.5, p.accent)) }
+            week_row = week_row.child(cell)
+        }
+        col = col.child(week_row)
+        r += 1u64
+    }
+    let lower = bloodui.div().flex().flex_row().flex_1().gap(12.0).min_h(.Px(0.0))
+    let day_col = bloodui.div().flex().flex_col().w(.Px(280.0)).gap(4.0)
+    day_col = day_col.child(tx("Selected day: ${state.cal_selected}", 12.5, p.ink))
+    for e in emc2.events_for_date(state.ws.clone(), state.cal_selected.clone()) {
+        let ev = bloodui.div().flex().flex_row().items_center().gap(6.0).px(6.0).py(4.0).rounded(5.0).bg(p.soft)
+            .child(tx("${emc2.CalendarEvent.time_label(e.clone())}  ${e.title}", 11.5, p.body))
+            .child(spacer())
+            .child(btn("calevent:delete:${e.id}", "x", p, false))
+        day_col = day_col.child(ev)
+    }
+    lower = lower.child(day_col)
+    let add_col = bloodui.div().flex().flex_col().flex_1().gap(6.0)
+    add_col = add_col.child(tx("Add local event", 12.5, p.ink))
+    add_col = add_col.child(bloodui.div().id(el("field:eventTitle")).flex().items_center().h(.Px(28.0)).px(8.0).rounded(5.0).bg(p.soft).cursor_pointer()
+        .child(tx(if state.editing == "eventTitle" { state.field_buf.clone() } else if state.event_title.is_empty() { "Event title".clone() } else { state.event_title.clone() }, 12.0, p.ink)))
+    let row = bloodui.div().flex().flex_row().gap(6.0)
+    row = row.child(bloodui.div().id(el("field:eventDate")).flex().items_center().w(.Px(130.0)).h(.Px(28.0)).px(8.0).rounded(5.0).bg(p.soft).cursor_pointer()
+        .child(tx(if state.editing == "eventDate" { state.field_buf.clone() } else if state.event_date.is_empty() { "YYYY-MM-DD".clone() } else { state.event_date.clone() }, 12.0, p.ink)))
+    row = row.child(chip("cal:toggle-all-day", if state.event_all_day { "All day" } else { "Timed" }, p, state.event_all_day))
+    if !state.event_all_day {
+        row = row.child(bloodui.div().id(el("field:eventStart")).flex().items_center().w(.Px(70.0)).h(.Px(28.0)).px(6.0).rounded(5.0).bg(p.soft).cursor_pointer()
+            .child(tx(if state.editing == "eventStart" { state.field_buf.clone() } else if state.event_start.is_empty() { "09:00".clone() } else { state.event_start.clone() }, 12.0, p.ink)))
+        row = row.child(bloodui.div().id(el("field:eventEnd")).flex().items_center().w(.Px(70.0)).h(.Px(28.0)).px(6.0).rounded(5.0).bg(p.soft).cursor_pointer()
+            .child(tx(if state.editing == "eventEnd" { state.field_buf.clone() } else if state.event_end.is_empty() { "10:00".clone() } else { state.event_end.clone() }, 12.0, p.ink)))
+    }
+    row = row.child(btn("cal:add", "Add event", p, true))
+    add_col = add_col.child(row)
+    add_col = add_col.child(tx("Upcoming", 12.0, p.muted))
+    for e in emc2.agenda(state.ws.clone(), if state.cal_selected.is_empty() { emc2.date_of_ms(state.nowMs) } else { state.cal_selected.clone() }, 12u64) {
+        add_col = add_col.child(tx("${e.date}  ${emc2.CalendarEvent.time_label(e.clone())}  ${e.title}", 11.5, p.body))
+    }
+    lower = lower.child(add_col)
+    col = col.child(lower)
+    col
+}
+
+priv fn scheduled_page(state: UiState, p: Palette) -> bloodui.Div {
+    let col = bloodui.div().flex().flex_col().flex_1().mx(8.0).pb(8.0).px(18.0).py(14.0).gap(8.0)
+        .bg(p.pane).rounded(12.0).border_1().border_color(p.rule)
+    col = col.child(tx("Scheduled and Outbox", 18.0, p.ink))
+    col = col.child(tx("Scheduled mail requires the app to be running. Missed or unknown sends need review and never retry automatically.", 11.5, p.muted))
+    if state.ws.outbox.len() == 0u64 { col = col.child(tx("Outbox is empty", 12.0, p.muted)) }
+    for item in state.ws.outbox {
+        let row = bloodui.div().flex().flex_col().gap(2.0).px(10.0).py(6.0).rounded(6.0).bg(p.soft)
+            .child(tx("${item.subject}  ->  ${item.to}", 12.5, p.ink))
+            .child(tx("Status: ${item.status}  send at ${emc2.date_time_label(item.sendAt)}  ${item.lastError}", 11.0, p.muted))
+        let actions = bloodui.div().flex().flex_row().gap(6.0)
+        if item.status == "missed" || item.status == "unknown" || item.status == "scheduled" {
+            actions = actions.child(btn("outbox:submit:${item.id}", "Send now", p, true))
+        }
+        if item.status == "scheduled" || item.status == "missed" {
+            actions = actions.child(btn("outbox:cancel:${item.id}", "Cancel", p, false))
+        }
+        actions = actions.child(btn("outbox:discard:${item.id}", "Discard", p, false))
+        col = col.child(row.child(actions))
+    }
+    col
+}
+
+priv fn commands_page(state: UiState, p: Palette) -> bloodui.Div {
+    let col = bloodui.div().flex().flex_col().flex_1().mx(8.0).pb(8.0).px(18.0).py(14.0).gap(8.0)
+        .bg(p.pane).rounded(12.0).border_1().border_color(p.rule)
+    col = col.child(bloodui.div().flex().flex_row().items_center().gap(8.0)
+        .child(tx("Commands", 18.0, p.ink))
+        .child(spacer())
+        .child(btn("modal:close", "Close", p, false)))
+    let query_text = if state.editing == "commands" { state.field_buf.clone() } else if state.commands_query.is_empty() { "Type a command...".clone() } else { state.commands_query.clone() }
+    col = col.child(bloodui.div().id(el("field:commands")).flex().items_center().w_full().h(.Px(32.0)).px(10.0).rounded(6.0).bg(p.soft)
+        .border_1().border_color(p.accent).cursor_pointer().child(tx(query_text, 13.0, p.ink)))
+    for c in command_list(state.clone()) {
+        col = col.child(bloodui.div().id(el("cmd:${c.id}")).flex().flex_row().items_center().w_full().h(.Px(30.0)).px(10.0).gap(8.0)
+            .rounded(5.0).bg(p.pane).cursor_pointer()
+            .child(tx(c.label.clone(), 12.5, p.body))
+            .child(spacer())
+            .child(tx(c.shortcut.clone(), 11.0, p.muted)))
+    }
+    col
+}

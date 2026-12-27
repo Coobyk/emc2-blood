@@ -1,0 +1,218 @@
+namespace emc2
+
+pub struct ImportPreview {
+    pub contacts: Vec<Contact> = []
+    pub skipped: u64 = 0u64
+    pub duplicates: u64 = 0u64
+}
+
+pub fn add_contact(mut ws: Workspace, mut c: Contact, now: i64) -> Contact {
+    if c.id.is_empty() { c.id = ws.new_id("con") }
+    c.updatedAt = now
+    let updated = false
+    for i in 0..ws.contacts.len() {
+        if ws.contacts[i].id == c.id || (ws.contacts[i].accountId == c.accountId && fold_equals(ws.contacts[i].email.clone(), c.email.clone())) {
+            ws.contacts[i] = c.clone()
+            updated = true
+            break
+        }
+    }
+    if !updated { ws.contacts.push(c.clone()) }
+    c.clone()
+}
+
+pub fn delete_contact(mut ws: Workspace, id: str) -> bool {
+    for i in 0..ws.contacts.len() {
+        if ws.contacts[i].id == id {
+            let _ = try { ws.contacts.remove(i)? } catch { _ => ws.contacts[i].clone() }
+            return true
+        }
+    }
+    false
+}
+
+pub fn recent_recipients(ws: Workspace, accountId: str, limit: u64) -> Vec<Contact> {
+    let out: Vec<Contact> = []
+    let seen: Vec<str> = []
+    for m in ws.messages {
+        if m.direction != "sent" { continue }
+        if !accountId.is_empty() && m.accountId != accountId { continue }
+        for part in "${m.to},${m.cc}".split(",") {
+            let addr = extract_address(part.clone())
+            if addr.is_empty() || !valid_email(addr.clone()) { continue }
+            if seen.contains(addr.clone()) { continue }
+            seen.push(addr.clone())
+            out.push(Contact { id: "recent:${addr}", accountId: m.accountId.clone(), name: display_recipient(part.clone()), email: addr.clone() })
+            if out.len() >= limit { return out }
+        }
+    }
+    out
+}
+
+pub fn suggestions(ws: Workspace, accountId: str, query: str, limit: u64) -> Vec<Contact> {
+    let out: Vec<Contact> = []
+    let q = ascii_lower(query)
+    for c in ws.contacts {
+        if !accountId.is_empty() && c.accountId != accountId { continue }
+        if !q.is_empty() && !ascii_lower("${c.name} ${c.email}").contains(q.clone()) { continue }
+        out.push(c.clone())
+        if out.len() >= limit { break }
+    }
+    let recents = recent_recipients(ws, accountId, limit)
+    for c in recents {
+        if out.len() >= limit { break }
+        let dup = false
+        for x in out.clone() { if fold_equals(x.email.clone(), c.email.clone()) { dup = true } }
+        if !dup { out.push(c.clone()) }
+    }
+    out
+}
+
+priv fn split_csv_line(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let cell = std.bytes.Bytes.new()
+    let quoted = false
+    let i: u64 = 0u64
+    while i < line.len() {
+        let b = line.byte(i)
+        if quoted {
+            if b == 34u8 {
+                if i + 1u64 < line.len() && line.byte(i + 1u64) == 34u8 {
+                    cell.push_byte(34u8)
+                    i += 1u64
+                } else {
+                    quoted = false
+                }
+            } else {
+                cell.push_byte(b)
+            }
+        } else if b == 34u8 {
+            quoted = true
+        } else if b == 44u8 {
+            out.push(cell.to_str() catch { _ => "" })
+            cell.clear()
+        } else {
+            cell.push_byte(b)
+        }
+        i += 1u64
+    }
+    out.push(cell.to_str() catch { _ => "" })
+    out
+}
+
+priv fn find_col(headers: Vec<str>, names: Vec<str>) -> Option<u64> {
+    for i in 0..headers.len() {
+        let hh = ascii_lower(headers[i].clone())
+        for n in names.clone() { if hh.contains(ascii_lower(n.clone())) { return .Some(i) } }
+    }
+    .None
+}
+
+pub fn has_contact_email(ws: Workspace, accountId: str, email: str) -> bool {
+    for c in ws.contacts {
+        if c.accountId == accountId && fold_equals(c.email.clone(), email.clone()) { return true }
+    }
+    false
+}
+
+pub fn parse_contacts(ws: Workspace, accountId: str, text: str) -> ImportPreview {
+    let preview = ImportPreview {}
+    if ascii_lower(text.clone()).contains("begin:vcard") {
+        return parse_vcards(ws, accountId, text)
+    }
+    let lines = text.lines()
+    if lines.is_empty() { return preview }
+    let header_cells = split_csv_line(lines[0].clone())
+    let name_col = find_col(header_cells.clone(), ["name", "full name", "given name"])
+    let email_col = find_col(header_cells.clone(), ["email", "e-mail", "mail"])
+    let name_idx = match name_col { .Some(i) => i, .None => 0u64 }
+    let email_idx = match email_col { .Some(i) => i, .None => 1u64 }
+    let started = false
+    for line in lines {
+        if line.trim().is_empty() { continue }
+        let cells = split_csv_line(line.clone())
+        if !started {
+            started = true
+            if name_col.is_some() || email_col.is_some() { continue }
+        }
+        if cells.len() <= std.num.max(name_idx, email_idx) { preview.skipped += 1u64; continue }
+        let name = cells[name_idx].trim().clone()
+        let email = cells[email_idx].trim().clone()
+        if !valid_email(email.clone()) { preview.skipped += 1u64; continue }
+        if has_contact_email(ws.clone(), accountId.clone(), email.clone()) {
+            preview.duplicates += 1u64
+            continue
+        }
+        preview.contacts.push(Contact { accountId: accountId.clone(), name: name.clone(), email: email.clone() })
+    }
+    preview
+}
+
+priv fn parse_vcards(ws: Workspace, accountId: str, text: str) -> ImportPreview {
+    let preview = ImportPreview {}
+    let name = ""
+    let email = ""
+    let in_card = false
+    for line in text.lines() {
+        let trimmed = line.trim()
+        let upper = ascii_upper(trimmed.clone())
+        if upper == "BEGIN:VCARD" {
+            name = ""
+            email = ""
+            in_card = true
+        } else if upper == "END:VCARD" {
+            if in_card {
+                if valid_email(email.clone()) {
+                    if has_contact_email(ws.clone(), accountId.clone(), email.clone()) {
+                        preview.duplicates += 1u64
+                    } else {
+                        preview.contacts.push(Contact { accountId: accountId.clone(), name: name.clone(), email: email.clone() })
+                    }
+                } else {
+                    preview.skipped += 1u64
+                }
+            }
+            in_card = false
+        } else if upper.starts_with("FN:") || upper.starts_with("FN;") {
+            let colon = trimmed.find(":") catch { _ => 0u64 }
+            name = trimmed[colon + 1u64..trimmed.len()].trim().clone()
+        } else if upper.starts_with("EMAIL:") || upper.starts_with("EMAIL;") {
+            let colon = trimmed.find(":") catch { _ => 0u64 }
+            email = trimmed[colon + 1u64..trimmed.len()].trim().clone()
+        }
+    }
+    preview
+}
+
+pub fn import_contacts(mut ws: Workspace, preview: ImportPreview, now: i64) -> u64 {
+    let added: u64 = 0u64
+    for c in preview.contacts {
+        let exists = false
+        for existing in ws.contacts {
+            if existing.accountId == c.accountId && fold_equals(existing.email.clone(), c.email.clone()) {
+                exists = true
+                break
+            }
+        }
+        if exists { continue }
+        let contact = c.clone()
+        contact.id = ws.new_id("con")
+        contact.updatedAt = now
+        ws.contacts.push(contact)
+        added += 1u64
+    }
+    added
+}
+
+pub fn contact_initials(name: str) -> str {
+    let parts = name.trim().split(" ")
+    let out = ""
+    for p in parts {
+        if p.len() > 0u64 && out.len() < 2u64 {
+            let first = ascii_upper(p[0..1u64].clone())
+            out.push(first)
+        }
+    }
+    if out.len() == 0u64 { return "?" }
+    out
+}

@@ -1,0 +1,185 @@
+namespace emc2
+
+pub fn save_view(mut ws: Workspace, mut view: SavedView) -> SavedView {
+    if view.id.is_empty() { view.id = ws.new_id("view") }
+    let found = false
+    for i in 0..ws.savedViews.len() {
+        if ws.savedViews[i].id == view.id { ws.savedViews[i] = view.clone(); found = true; break }
+    }
+    if !found { ws.savedViews.push(view.clone()) }
+    view.clone()
+}
+
+pub fn delete_view(mut ws: Workspace, id: str) -> bool {
+    for i in 0..ws.savedViews.len() {
+        if ws.savedViews[i].id == id {
+            let _ = try { ws.savedViews.remove(i)? } catch { _ => ws.savedViews[i].clone() }
+            return true
+        }
+    }
+    false
+}
+
+pub fn rename_view(mut ws: Workspace, id: str, name: str) -> bool {
+    for i in 0..ws.savedViews.len() {
+        if ws.savedViews[i].id == id {
+            ws.savedViews[i].name = name.clone()
+            return true
+        }
+    }
+    false
+}
+
+pub fn pin_view(mut ws: Workspace, id: str, pinned: bool) -> bool {
+    for i in 0..ws.savedViews.len() {
+        if ws.savedViews[i].id == id {
+            ws.savedViews[i].pinned = pinned
+            return true
+        }
+    }
+    false
+}
+
+pub fn view_available(ws: Workspace, view: SavedView) -> bool {
+    if view.accountId.is_empty() { return true }
+    ws.find_account(view.accountId.clone()).is_some()
+}
+
+pub fn pinned_views(ws: Workspace) -> Vec<SavedView> {
+    let out: Vec<SavedView> = []
+    for v in ws.savedViews { if v.pinned { out.push(v.clone()) } }
+    out
+}
+
+pub struct Command {
+    pub id: str = ""
+    pub label: str = ""
+    pub shortcut: str = ""
+}
+
+pub fn commands() -> Vec<Command> {
+    [
+        Command { id: "go.today", label: "Go to Today", shortcut: "g t" },
+        Command { id: "go.attention", label: "Go to Needs attention", shortcut: "g a" },
+        Command { id: "go.inbox", label: "Go to Inbox", shortcut: "g i" },
+        Command { id: "go.sent", label: "Go to Sent", shortcut: "g s" },
+        Command { id: "go.drafts", label: "Go to Drafts", shortcut: "g d" },
+        Command { id: "go.scheduled", label: "Go to Scheduled", shortcut: "g c" },
+        Command { id: "go.handled", label: "Go to Handled", shortcut: "g h" },
+        Command { id: "go.contacts", label: "Go to Contacts", shortcut: "" },
+        Command { id: "go.calendar", label: "Go to Calendar", shortcut: "" },
+        Command { id: "go.settings", label: "Open Settings", shortcut: "g ," },
+        Command { id: "compose", label: "Compose new message", shortcut: "c" },
+        Command { id: "search.focus", label: "Focus search", shortcut: "/" },
+        Command { id: "mail.mark_read", label: "Mark selected read/unread", shortcut: "u" },
+        Command { id: "mail.archive", label: "Archive selected", shortcut: "e" },
+        Command { id: "mail.pin", label: "Pin or unpin selected", shortcut: "s" },
+        Command { id: "mail.snooze", label: "Snooze selected", shortcut: "b" },
+        Command { id: "mail.handled", label: "Mark selected handled", shortcut: "h" },
+        Command { id: "view.save", label: "Save current view", shortcut: "" },
+        Command { id: "privacy.toggle", label: "Toggle privacy", shortcut: "" },
+        Command { id: "sync", label: "Sync accounts", shortcut: "" },
+        Command { id: "backup.export", label: "Export encrypted backup", shortcut: "" }
+    ]
+}
+
+pub fn filter_commands(query: str) -> Vec<Command> {
+    if query.trim().is_empty() { return commands() }
+    let q = ascii_lower(query)
+    let out: Vec<Command> = []
+    for c in commands() {
+        if ascii_lower(c.label.clone()).contains(q.clone()) || ascii_lower(c.id.clone()).contains(q.clone()) {
+            out.push(c.clone())
+        }
+    }
+    out
+}
+
+pub fn attention_items(ws: Workspace, now: i64) -> Vec<Message> {
+    let out: Vec<Message> = []
+    for m in ws.messages {
+        if m.mailbox != "inbox" || m.handled || m.read || m.direction != "received" { continue }
+        if m.is_snoozed_at(now) { continue }
+        let cls = local_classification(ws.clone(), m.clone())
+        let text = ascii_lower("${m.subject} ${m.snippet} ${m.body}")
+        let needs = cls.important || text.contains("?") || text.contains("please") || text.contains("review") || text.contains("confirm")
+        if needs { out.push(m.clone()) }
+    }
+    out.sort_by { (a: Message, b: Message) -> std.Ordering => b.date.cmp(a.date) }
+    out
+}
+
+pub fn attention_reason(m: Message) -> str {
+    let text = ascii_lower("${m.subject} ${m.snippet} ${m.body}")
+    if text.contains("?") { return "Asks a question" }
+    if text.contains("review") { return "Needs a review" }
+    if text.contains("confirm") { return "Needs confirmation" }
+    if text.contains("please") { return "Requests action" }
+    "Needs attention"
+}
+
+pub fn sort_messages(list: Vec<Message>, sort: str) -> Vec<Message> {
+    let out = list.clone()
+    if sort == "oldest" {
+        out.sort_by { (a: Message, b: Message) -> std.Ordering => a.date.cmp(b.date) }
+    } else if sort == "sender" {
+        out.sort_by { (a: Message, b: Message) -> std.Ordering => ascii_lower(a.fromName.clone()).cmp(ascii_lower(b.fromName.clone())) }
+    } else {
+        out.sort_by { (a: Message, b: Message) -> std.Ordering => b.date.cmp(a.date) }
+    }
+    out
+}
+
+pub fn filter_mailbox(ws: Workspace, mailbox: str, now: i64) -> Vec<Message> {
+    let out: Vec<Message> = []
+    for m in ws.messages {
+        let keep = match mailbox {
+            "inbox" => m.is_inbox(now)
+            "sent" => m.mailbox == "sent" || m.direction == "sent"
+            "archive" => m.mailbox == "archive"
+            "snoozed" => m.snoozedUntil is .Some(until) && until > now
+            "handled" => m.handled
+            "drafts" => false
+            _ => true
+        }
+        if keep { out.push(m.clone()) }
+    }
+    out
+}
+
+pub fn filter_tab(list: Vec<Message>, tab: str) -> Vec<Message> {
+    if tab.is_empty() || tab == "all" { return list.clone() }
+    let out: Vec<Message> = []
+    for m in list { if m.category == tab { out.push(m.clone()) } }
+    out
+}
+
+pub fn filter_account(list: Vec<Message>, accountId: str) -> Vec<Message> {
+    if accountId.is_empty() { return list.clone() }
+    let out: Vec<Message> = []
+    for m in list { if m.accountId == accountId { out.push(m.clone()) } }
+    out
+}
+
+pub fn filter_unread(list: Vec<Message>, unread: bool) -> Vec<Message> {
+    if !unread { return list.clone() }
+    let out: Vec<Message> = []
+    for m in list { if !m.read { out.push(m.clone()) } }
+    out
+}
+
+pub fn filter_pinned(list: Vec<Message>, pinned: bool) -> Vec<Message> {
+    if !pinned { return list.clone() }
+    let out: Vec<Message> = []
+    for m in list { if m.pinned { out.push(m.clone()) } }
+    out
+}
+
+pub fn thread_messages(ws: Workspace, threadId: str) -> Vec<Message> {
+    let out: Vec<Message> = []
+    for m in ws.messages {
+        if m.threadId == threadId || m.id == threadId { out.push(m.clone()) }
+    }
+    out.sort_by { (a: Message, b: Message) -> std.Ordering => a.date.cmp(b.date) }
+    out
+}

@@ -1,0 +1,81 @@
+namespace emc2
+
+@derive(Eq)
+pub enum UnsubAction {
+    Https { url: str }
+    Mailto { address: str, subject: str }
+    Manual { url: str }
+    Blocked { reason: str }
+    None
+}
+
+pub fn classify_unsubscribe(u: Option<Unsubscribe>) -> UnsubAction {
+    let target = match u {
+        .Some(value) => value.target.clone()
+        .None => return .None
+    }
+    let trimmed = target.trim()
+    if trimmed.is_empty() { return .Blocked { reason: "No destination supplied" } }
+    let lower = ascii_lower(trimmed.clone())
+    if lower.starts_with("mailto:") {
+        let rest = trimmed[7u64..trimmed.len()].clone()
+        let qmark = rest.find("?") catch { _ => rest.len() }
+        let address = if qmark < rest.len() { rest[0..qmark].clone() } else { rest.clone() }
+        if !valid_email(address.clone()) { return .Blocked { reason: "Invalid mailto destination" } }
+        let subject = if rest.contains("subject=") {
+            let after = rest.split("subject=")[1]
+            let end = after.find("&") catch { _ => after.len() }
+            after[0..end].clone()
+        } else { "" }
+        return .Mailto { address, subject }
+    }
+    if lower.starts_with("https://") || lower.starts_with("http://") {
+        let scheme_end = if lower.starts_with("https://") { 8u64 } else { 7u64 }
+        let rest = trimmed[scheme_end..trimmed.len()].clone()
+        let slash = rest.find("/") catch { _ => rest.len() }
+        let host = rest[0..slash].clone()
+        if host.is_empty() || host.contains(" ") || host.contains("@") {
+            return .Blocked { reason: "Invalid destination URL" }
+        }
+        if lower.starts_with("https://") { return .Https { url: trimmed.clone() } }
+        return .Manual { url: trimmed.clone() }
+    }
+    .Blocked { reason: "Unsupported or unsafe destination" }
+}
+
+pub fn action_destination(action: UnsubAction) -> str {
+    match action {
+        .Https { url } => url.clone()
+        .Mailto { address, subject } => "mailto:${address}?subject=${subject}"
+        .Manual { url } => url.clone()
+        .Blocked { reason } => "Blocked: ${reason}"
+        .None => "No unsubscribe destination"
+    }
+}
+
+pub fn mailto_draft(ws: Workspace, m: Message, accountId: str) -> Option<Draft> {
+    match classify_unsubscribe(m.unsubscribe.clone()) {
+        .Mailto { address, subject } => {
+            let sig = ws.signature_for(accountId.clone())
+            .Some(Draft {
+                accountId: accountId.clone(),
+                to: address.clone(),
+                subject: if subject.is_empty() { "Unsubscribe" } else { subject.clone() },
+                body: "Please unsubscribe me from this mailing list.\n\n${sig}",
+                inReplyTo: m.id.clone(),
+                updatedAt: 0i64,
+            })
+        }
+        _ => .None
+    }
+}
+
+pub fn outcome_label(action: UnsubAction) -> str {
+    match action {
+        .Https { .. } => "Request sent. This does not guarantee the sender has stopped mail."
+        .Mailto { .. } => "Draft prepared. Review and send it yourself."
+        .Manual { .. } => "Open the reviewed link in your browser."
+        .Blocked { reason } => "Blocked: ${reason}"
+        .None => "This message has no unsubscribe destination."
+    }
+}

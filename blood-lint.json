@@ -1,0 +1,18 @@
+{
+  "allow": [
+    "needless_clone",
+    "clone_in_loop",
+    "silent_catch",
+    "empty_catch_swallow",
+    "swappable_str_params",
+    "manual_for_else",
+    "shadowed_param",
+    "unused_fails",
+    "unused_needs",
+    "unused_local",
+    "discarded_allocating_call",
+    "bool_param_flag",
+    "large_copy_struct",
+    "unmarked_copy"
+  ]
+}

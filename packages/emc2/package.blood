@@ -1,0 +1,5 @@
+Package {
+    name: "emc2"
+    version: "0.5.1"
+    caps: [.Clock, .Env, .Fs, .Net, .Random, .Scheduler, .Stdio]
+}

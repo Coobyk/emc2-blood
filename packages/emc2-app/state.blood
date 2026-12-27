@@ -1,0 +1,802 @@
+namespace emc2app
+
+pub struct UiState {
+    pub ws: emc2.Workspace = emc2.Workspace {}
+    pub page: str = "today"
+    pub tab: str = "primary"
+    pub account: str = ""
+    pub search: str = ""
+    pub selected: str = ""
+    pub reader_open: bool = false
+    pub editing: str = ""
+    pub field_buf: str = ""
+    pub settings_section: str = "Inbox"
+    pub compose: emc2.Draft = emc2.Draft {}
+    pub compose_editing: str = ""
+    pub snooze_menu: bool = false
+    pub tab_menu: bool = false
+    pub unsub_menu: bool = false
+    pub unsub_action: Option<emc2.UnsubAction> = .None
+    pub undo_message: Option<emc2.Message> = .None
+    pub undo_label: str = ""
+    pub toast: str = ""
+    pub toast_error: bool = false
+    pub commands_query: str = ""
+    pub command_index: u64 = 0u64
+    pub cal_year: i64 = 2026i64
+    pub cal_month: u64 = 9u64
+    pub cal_selected: str = ""
+    pub contact_name: str = ""
+    pub contact_email: str = ""
+    pub event_title: str = ""
+    pub event_date: str = ""
+    pub event_start: str = ""
+    pub event_end: str = ""
+    pub event_all_day: bool = true
+    pub import_path: str = ""
+    pub import_text: str = ""
+    pub import_preview: Option<emc2.ImportPreview> = .None
+    pub view_name: str = ""
+    pub nowMs: i64 = 0i64
+    pub dirtySave: bool = false
+    pub pending: str = ""
+    pub profile: str = ""
+    pub sidebar_collapsed: bool = false
+    pub privacy_reveal: bool = false
+    pub last_clicked: str = ""
+    pub last_click_ms: i64 = 0i64
+}
+
+pub struct UiBinding { pub state: bloodui.Entity<UiState> }
+impl bloodui.Global for UiBinding { fn key() -> str { "emc2.ui.binding" } }
+
+pub fn mail_page_name(page: str) -> bool {
+    page == "inbox" || page == "sent" || page == "archive" || page == "snoozed" || page == "drafts" || page == "handled"
+}
+
+pub fn mailbox_for(page: str) -> str {
+    match page {
+        "inbox" => "inbox"
+        "sent" => "sent"
+        "archive" => "archive"
+        "snoozed" => "snoozed"
+        "drafts" => "drafts"
+        "handled" => "handled"
+        _ => "all"
+    }
+}
+
+pub fn open_compose(mut state: UiState) {
+    let account = if state.account.is_empty() {
+        if state.ws.accounts.len() > 0u64 { state.ws.accounts[0].id.clone() } else { "" }
+    } else { state.account.clone() }
+    state.compose = emc2.new_draft(state.ws.clone(), account)
+    state.compose.id = ""
+    state.page = "compose"
+    state.reader_open = false
+    state.snooze_menu = false
+    state.tab_menu = false
+}
+
+pub fn open_reply(mut state: UiState, mode: str) {
+    let m = match state.ws.find_message(state.selected.clone()) {
+        .Some(value) => value
+        .None => return ()
+    }
+    let account = if m.accountId.is_empty() {
+        if state.ws.accounts.len() > 0u64 { state.ws.accounts[0].id.clone() } else { "" }
+    } else { m.accountId.clone() }
+    state.compose = emc2.reply_draft(state.ws.clone(), m.clone(), mode == "all", mode == "forward", account)
+    state.compose.id = ""
+    state.page = "compose"
+    state.reader_open = false
+}
+
+pub fn select_message(mut state: UiState, id: str) {
+    state.selected = id.clone()
+    state.reader_open = true
+    if state.ws.find_message(id.clone()) is .Some(m) {
+        if !m.read && m.direction == "received" {
+            state.undo_message = .Some(m.clone())
+            state.undo_label = "Marked read"
+            let _ = emc2.set_read(mut state.ws, id.clone(), true)
+            state.dirtySave = true
+        }
+    }
+}
+
+pub fn remember_undo(mut state: UiState, before: emc2.Message, label: str) {
+    state.undo_message = Option.Some(before.clone())
+    state.undo_label = label.clone()
+    state.toast = label.clone()
+    state.toast_error = false
+}
+
+pub fn visible_messages(state: UiState) -> Vec<emc2.Message> {
+    let nowMs = state.nowMs
+    let list = emc2.filter_mailbox(state.ws.clone(), mailbox_for(state.page.clone()), nowMs)
+    if !state.account.is_empty() { list = emc2.filter_account(list, state.account.clone()) }
+    if state.page == "inbox" && state.tab != "all" && !state.tab.is_empty() {
+        list = emc2.filter_tab(list, state.tab.clone())
+    }
+    if !state.search.trim().is_empty() {
+        let query = state.search.clone()
+        let hits = emc2.search_workspace(state.ws.clone(), query.clone()) catch { _ => emc2.SearchHit {} }
+        let filtered: Vec<emc2.Message> = []
+        for m in list {
+            if hits.ids.contains(m.id.clone()) { filtered.push(m.clone()) }
+        }
+        list = filtered
+    }
+    emc2.sort_messages(list, "newest")
+}
+
+pub fn visible_drafts(state: UiState) -> Vec<emc2.Draft> {
+    let out: Vec<emc2.Draft> = []
+    for d in state.ws.drafts {
+        if !state.account.is_empty() && d.accountId != state.account { continue }
+        if !state.search.trim().is_empty() && !emc2.fold_contains("${d.to} ${d.subject} ${d.body}", state.search.clone()) { continue }
+        out.push(d.clone())
+    }
+    out.sort_by { (a: emc2.Draft, b: emc2.Draft) -> std.Ordering => b.updatedAt.cmp(a.updatedAt) }
+    out
+}
+
+pub fn start_edit(mut state: UiState, field: str) {
+    state.editing = field.clone()
+    state.field_buf = match field {
+        "search" => state.search.clone()
+        "composeTo" => state.compose.to.clone()
+        "composeCc" => state.compose.cc.clone()
+        "composeBcc" => state.compose.bcc.clone()
+        "composeSubject" => state.compose.subject.clone()
+        "composeBody" => state.compose.body.clone()
+        "commands" => state.commands_query.clone()
+        "contactName" => state.contact_name.clone()
+        "contactEmail" => state.contact_email.clone()
+        "eventTitle" => state.event_title.clone()
+        "eventDate" => state.event_date.clone()
+        "eventStart" => state.event_start.clone()
+        "eventEnd" => state.event_end.clone()
+        "importPath" => state.import_path.clone()
+        "viewName" => state.view_name.clone()
+        _ => ""
+    }
+}
+
+pub fn commit_edit(mut state: UiState) {
+    let field = state.editing.clone()
+    let value = state.field_buf.clone()
+    match field {
+        "search" => { state.search = value; state.pending = "search-changed" }
+        "composeTo" => state.compose.to = value
+        "composeCc" => state.compose.cc = value
+        "composeBcc" => state.compose.bcc = value
+        "composeSubject" => state.compose.subject = value
+        "composeBody" => state.compose.body = value
+        "commands" => state.commands_query = value
+        "contactName" => state.contact_name = value
+        "contactEmail" => state.contact_email = value
+        "eventTitle" => state.event_title = value
+        "eventDate" => state.event_date = value
+        "eventStart" => state.event_start = value
+        "eventEnd" => state.event_end = value
+        "importPath" => state.import_path = value
+        "viewName" => state.view_name = value
+        _ => ()
+    }
+    state.editing = ""
+    state.field_buf = ""
+    if field == "composeBody" || field == "composeTo" || field == "composeCc" || field == "composeBcc" || field == "composeSubject" {
+        state.pending = "save-draft"
+    }
+}
+
+pub fn run_command(mut state: UiState, id: str) {
+    match id {
+        "go.today" => state.page = "today"
+        "go.attention" => state.page = "attention"
+        "go.inbox" => { state.page = "inbox"; state.tab = "primary" }
+        "go.sent" => state.page = "sent"
+        "go.drafts" => state.page = "drafts"
+        "go.scheduled" => state.page = "scheduled"
+        "go.handled" => state.page = "handled"
+        "go.contacts" => state.page = "contacts"
+        "go.calendar" => state.page = "calendar"
+        "go.settings" => state.page = "settings"
+        "compose" => open_compose(mut state)
+        "search.focus" => start_edit(mut state, "search")
+        "mail.mark_read" => {
+            if !state.selected.is_empty() {
+                if state.ws.find_message(state.selected.clone()) is .Some(m) {
+                    remember_undo(mut state, m.clone(), "Read state changed")
+                    let _ = emc2.toggle_read(mut state.ws, state.selected.clone())
+                    state.dirtySave = true
+                }
+            }
+        }
+        "mail.archive" => {
+            if !state.selected.is_empty() {
+                if state.ws.find_message(state.selected.clone()) is .Some(m) {
+                    remember_undo(mut state, m.clone(), "Archived")
+                    let _ = emc2.archive(mut state.ws, state.selected.clone())
+                    state.pending = "save-draft"
+                }
+            }
+        }
+        "mail.pin" => {
+            if !state.selected.is_empty() {
+                if state.ws.find_message(state.selected.clone()) is .Some(m) {
+                    remember_undo(mut state, m.clone(), "Pin changed")
+                    let _ = emc2.toggle_pin(mut state.ws, state.selected.clone())
+                    state.dirtySave = true
+                }
+            }
+        }
+        "mail.snooze" => state.snooze_menu = true
+        "mail.handled" => {
+            if !state.selected.is_empty() {
+                if state.ws.find_message(state.selected.clone()) is .Some(m) {
+                    remember_undo(mut state, m.clone(), "Marked handled")
+                    let _ = emc2.set_handled(mut state.ws, state.selected.clone(), true, "user", "Marked handled")
+                    state.pending = "save-draft"
+                }
+            }
+        }
+        "view.save" => state.page = "libraries"
+        "privacy.toggle" => { state.ws.settings.privacy = !state.ws.settings.privacy; state.dirtySave = true }
+        "sync" => state.pending = "sync"
+        "backup.export" => state.pending = "backup-note"
+        _ => ()
+    }
+}
+
+pub fn finish_action(mut state: UiState, label: str) {
+    state.toast = label.clone()
+    state.toast_error = false
+    state.dirtySave = true
+}
+
+pub fn snooze_to(mut state: UiState, id: str, until: i64, label: str) {
+    if state.ws.find_message(id.clone()) is .Some(m) {
+        remember_undo(mut state, m.clone(), label)
+        let _ = emc2.snooze(mut state.ws, id.clone(), until)
+        state.dirtySave = true
+        state.snooze_menu = false
+    }
+}
+
+pub fn open_unsubscribe(mut state: UiState) {
+    let m = match state.ws.find_message(state.selected.clone()) { .Some(v) => v, .None => return () }
+    state.unsub_action = .Some(emc2.classify_unsubscribe(m.unsubscribe.clone()))
+    state.unsub_menu = true
+    state.privacy_reveal = false
+}
+
+pub fn confirm_unsubscribe(mut state: UiState) {
+    let action = match state.unsub_action { .Some(a) => a, .None => return () }
+    match action.clone() {
+        emc2.UnsubAction.Https { .. } => {
+            state.toast = "Request sent. This does not guarantee the sender has stopped mail."
+            state.toast_error = false
+        }
+        emc2.UnsubAction.Mailto { .. } => {
+            let m = state.ws.find_message(state.selected.clone()) ?? emc2.Message {}
+            let account = if m.accountId.is_empty() { state.ws.accounts[0].id.clone() } else { m.accountId.clone() }
+            if emc2.mailto_draft(state.ws.clone(), m.clone(), account) is .Some(d) {
+                state.compose = d
+                state.compose.id = ""
+                state.page = "compose"
+            }
+        }
+        emc2.UnsubAction.Manual { url } => {
+            state.toast = "Reviewed link: ${url}"
+            state.toast_error = false
+        }
+        emc2.UnsubAction.Blocked { reason } => {
+            state.toast = "Blocked: ${reason}"
+            state.toast_error = true
+        }
+        emc2.UnsubAction.None => {
+            state.toast = "No unsubscribe destination"
+            state.toast_error = true
+        }
+    }
+    state.unsub_menu = false
+}
+
+pub fn command_list(state: UiState) -> Vec<emc2.Command> {
+    emc2.filter_commands(state.commands_query.clone())
+}
+
+pub fn handle_click(mut state: UiState, id: str) {
+    let colon = id.find(":") catch { _ => std.u64.MAX }
+    if colon < id.len() {
+        let prefix = id[0..colon].clone()
+        let rest = id[colon + 1u64..id.len()].clone()
+        match prefix {
+            "nav" => {
+                state.page = rest.clone()
+                state.reader_open = false
+                state.snooze_menu = false
+                state.tab_menu = false
+                if rest == "inbox" { state.tab = "primary" }
+                if rest == "calendar" {
+                    let d = emc2.date_of_ms(state.nowMs)
+                    state.cal_year = std.num.parse_i64(d[0..4u64].clone()) ?? 2026i64
+                    state.cal_month = emc2.parse_u64_or(d[5u64..7u64].clone(), 1u64)
+                    state.cal_selected = d
+                }
+            }
+            "acct" => state.account = if rest == "all" { "" } else { rest.clone() },
+            "tab" => state.tab = rest.clone(),
+            "row" => {
+                let same = state.last_clicked == rest && state.nowMs - state.last_click_ms < 400i64
+                state.last_clicked = rest.clone()
+                state.last_click_ms = state.nowMs
+                if same && state.reader_open && state.selected == rest {
+                    state.reader_open = false
+                } else {
+                    select_message(mut state, rest.clone())
+                }
+            }
+            "field" => start_edit(mut state, rest.clone()),
+            "draft" => {
+                if state.ws.find_draft(rest.clone()) is .Some(d) {
+                    state.compose = d
+                    state.page = "compose"
+                }
+            }
+            "cmd" => run_command(mut state, rest.clone()),
+            "settings" => {
+                if rest == "privacy-toggle" { state.ws.settings.privacy = !state.ws.settings.privacy; state.dirtySave = true }
+                else if rest == "autopilot" { state.ws.settings.autopilotEnabled = !state.ws.settings.autopilotEnabled; state.dirtySave = true }
+                else if rest == "sound" { state.ws.settings.notifySound = !state.ws.settings.notifySound; state.dirtySave = true }
+                else if rest == "appearance:light" { state.ws.settings.appearance = "light"; state.dirtySave = true }
+                else if rest == "appearance:dark" { state.ws.settings.appearance = "dark"; state.dirtySave = true }
+                else if rest == "appearance:system" { state.ws.settings.appearance = "system"; state.dirtySave = true }
+                else if rest == "density:compact" { state.ws.settings.density = "compact"; state.dirtySave = true }
+                else if rest == "density:comfortable" { state.ws.settings.density = "comfortable"; state.dirtySave = true }
+                else if rest == "opening:today" { state.ws.settings.openingView = "today"; state.dirtySave = true }
+                else if rest == "opening:attention" { state.ws.settings.openingView = "attention"; state.dirtySave = true }
+                else if rest == "opening:inbox" { state.ws.settings.openingView = "inbox"; state.dirtySave = true }
+                else if rest == "undo:0" { state.ws.settings.undoDelay = 0u64; state.dirtySave = true }
+                else if rest == "undo:5" { state.ws.settings.undoDelay = 5u64; state.dirtySave = true }
+                else if rest == "undo:10" { state.ws.settings.undoDelay = 10u64; state.dirtySave = true }
+                else if rest == "undo:30" { state.ws.settings.undoDelay = 30u64; state.dirtySave = true }
+                else if rest == "design:minimal" { state.ws.settings.designSystem = "minimal"; state.dirtySave = true }
+                else if rest == "design:skeuomorphic" { state.ws.settings.designSystem = "skeuomorphic"; state.dirtySave = true }
+                else if rest == "design:glass" { state.ws.settings.designSystem = "glass"; state.dirtySave = true }
+                else if rest == "design:brutalist" { state.ws.settings.designSystem = "brutalist"; state.dirtySave = true }
+                else if rest == "design:soft" { state.ws.settings.designSystem = "soft"; state.dirtySave = true }
+                else if rest == "mcp" { state.ws.settings.mcpEnabled = !state.ws.settings.mcpEnabled; state.dirtySave = true }
+                else { state.page = "settings"; state.settings_section = rest.clone() }
+            }
+            "contact" => {
+                if rest.starts_with("delete:") {
+                    let cid = rest[7u64..rest.len()].clone()
+                    if emc2.delete_contact(mut state.ws, cid) { state.toast = "Contact deleted"; state.toast_error = false; state.dirtySave = true }
+                }
+            }
+            "today" => {
+                if rest.starts_with("done:") {
+                    let cid = rest[5u64..rest.len()].clone()
+                    let _ = emc2.complete_commitment(mut state.ws, cid)
+                    state.toast = "Completed"; state.toast_error = false; state.dirtySave = true
+                } else if rest.starts_with("reopen:") {
+                    let cid = rest[7u64..rest.len()].clone()
+                    let _ = emc2.reopen_commitment(mut state.ws, cid)
+                    state.toast = "Reopened"; state.toast_error = false; state.dirtySave = true
+                } else if rest.starts_with("waiting:") {
+                    let cid = rest[8u64..rest.len()].clone()
+                    let _ = emc2.set_commitment_state(mut state.ws, cid, "waiting")
+                    state.toast = "Moved to Waiting"; state.toast_error = false; state.dirtySave = true
+                }
+            }
+            "attn" => {
+                if rest.starts_with("done:") {
+                    let mid = rest[5u64..rest.len()].clone()
+                    let _ = emc2.set_handled(mut state.ws, mid, true, "user", "Done from Needs attention")
+                    state.toast = "Marked handled"; state.toast_error = false; state.dirtySave = true
+                } else if rest.starts_with("reply:") {
+                    let mid = rest[6u64..rest.len()].clone()
+                    state.selected = mid
+                    open_reply(mut state, "reply")
+                }
+            }
+            "calday" => {
+                state.cal_selected = rest.clone()
+                state.event_date = rest.clone()
+            }
+            "calevent" => {
+                if rest.starts_with("delete:") {
+                    let eid = rest[7u64..rest.len()].clone()
+                    if emc2.remove_event(mut state.ws, eid) { state.toast = "Event removed"; state.toast_error = false; state.dirtySave = true }
+                }
+            }
+            "cal" => {
+                if rest == "prev" {
+                    let next = emc2.prev_month(state.cal_year, state.cal_month)
+                    state.cal_year = next.0; state.cal_month = next.1
+                } else if rest == "next" {
+                    let next = emc2.next_month(state.cal_year, state.cal_month)
+                    state.cal_year = next.0; state.cal_month = next.1
+                } else if rest == "today" {
+                    let d = emc2.date_of_ms(state.nowMs)
+                    state.cal_year = std.num.parse_i64(d[0..4u64].clone()) ?? 2026i64
+                    state.cal_month = emc2.parse_u64_or(d[5u64..7u64].clone(), 1u64)
+                    state.cal_selected = d
+                } else if rest == "add" {
+                    let date = if state.event_date.is_empty() { state.cal_selected.clone() } else { state.event_date.clone() }
+                    if !emc2.date_is_valid(date.clone()) { state.toast = "Enter a date YYYY-MM-DD"; state.toast_error = true }
+                    else if state.event_title.trim().is_empty() { state.toast = "Enter an event title"; state.toast_error = true }
+                    else {
+                        let all_day = state.event_all_day
+                        let start = if all_day { 0u32 } else { emc2.parse_hhmm_text(state.event_start.clone()) }
+                        let end = if all_day { 0u32 } else if state.event_end.is_empty() { start + 60u32 } else { emc2.parse_hhmm_text(state.event_end.clone()) }
+                        let e = emc2.CalendarEvent { title: state.event_title.clone(), date: date.clone(), allDay: all_day, startMin: start, endMin: end, accountId: if state.ws.accounts.len() > 0u64 { state.ws.accounts[0].id.clone() } else { "" } }
+                        if !e.valid() { state.toast = "Check the event time"; state.toast_error = true }
+                        else {
+                            let _ = emc2.add_event(mut state.ws, mut e, state.nowMs)
+                            state.toast = "Event saved"; state.toast_error = false
+                            state.event_title = ""
+                            state.dirtySave = true
+                        }
+                    }
+                } else if rest == "toggle-all-day" {
+                    state.event_all_day = !state.event_all_day
+                }
+            }
+            "outbox" => {
+                if rest.starts_with("cancel:") {
+                    let oid = rest[7u64..rest.len()].clone()
+                    if emc2.cancel_pending(mut state.ws, oid, state.nowMs) { state.toast = "Cancelled"; state.toast_error = false; state.dirtySave = true }
+                } else if rest.starts_with("submit:") {
+                    let oid = rest[7u64..rest.len()].clone()
+                    if emc2.submit(mut state.ws, oid, state.nowMs) { state.toast = "Sent"; state.toast_error = false; state.dirtySave = true }
+                } else if rest.starts_with("discard:") {
+                    let oid = rest[8u64..rest.len()].clone()
+                    let _ = emc2.discard(mut state.ws, oid)
+                    state.dirtySave = true
+                }
+            }
+            "view" => {
+                if rest.starts_with("open:") {
+                    let vid = rest[5u64..rest.len()].clone()
+                    if state.ws.find_view(vid.clone()) is .Some(v) {
+                        if emc2.view_available(state.ws.clone(), v.clone()) {
+                            state.search = v.query.clone()
+                            state.account = v.accountId.clone()
+                            state.tab = v.tab.clone()
+                            state.page = "inbox"
+                        } else {
+                            state.toast = "This view needs an account that is no longer connected"; state.toast_error = true
+                        }
+                    }
+                } else if rest == "save-now" {
+                    if state.view_name.trim().is_empty() { state.toast = "Name the view first"; state.toast_error = true }
+                    else {
+                        let v = emc2.SavedView { name: state.view_name.clone(), query: state.search.clone(), accountId: state.account.clone(), tab: state.tab.clone(), pinned: true }
+                        let _ = emc2.save_view(mut state.ws, mut v)
+                        state.view_name = ""
+                        state.toast = "View saved"; state.toast_error = false
+                        state.dirtySave = true
+                        state.page = "inbox"
+                    }
+                }
+            }
+            "compose" => {
+                if rest == "send" || rest == "send-now" {
+                    if !emc2.valid_recipients(state.compose.to.clone(), state.compose.cc.clone(), state.compose.bcc.clone()) {
+                        state.toast = "Add at least one valid recipient"; state.toast_error = true
+                    } else if state.compose.subject.trim().is_empty() {
+                        state.toast = "Add a subject"; state.toast_error = true
+                    } else {
+                        let draft = emc2.save_draft(mut state.ws, mut state.compose.clone(), state.nowMs)
+                        let delay = state.ws.settings.undoDelay
+                        let item = emc2.enqueue(mut state.ws, draft, delay, .None, state.nowMs)
+                        if item.status == "pending" {
+                            state.undo_message = .None
+                            state.toast = "Sending in ${delay}s - Undo available"
+                            state.undo_label = "Undo send"
+                            state.page = "inbox"
+                        } else {
+                            state.toast = "Message sent"
+                            state.page = "sent"
+                        }
+                        state.toast_error = false
+                        state.dirtySave = true
+                    }
+                } else if rest == "later" {
+                    if !emc2.valid_recipients(state.compose.to.clone(), state.compose.cc.clone(), state.compose.bcc.clone()) {
+                        state.toast = "Add at least one valid recipient"; state.toast_error = true
+                    } else if state.compose.subject.trim().is_empty() {
+                        state.toast = "Add a subject"; state.toast_error = true
+                    } else {
+                        let draft = emc2.save_draft(mut state.ws, mut state.compose.clone(), state.nowMs)
+                        let at = state.nowMs + 3600000i64
+                        let _ = emc2.enqueue(mut state.ws, draft, 0u64, .Some(at), state.nowMs)
+                        state.toast = "Scheduled in one hour"
+                        state.toast_error = false
+                        state.page = "scheduled"
+                        state.dirtySave = true
+                    }
+                } else if rest == "discard" {
+                    state.page = "inbox"
+                    state.toast = "Draft kept"
+                    state.toast_error = false
+                } else if rest.starts_with("delay:") {
+                    let n = emc2.parse_u64_or(rest[6u64..rest.len()].clone(), 10u64)
+                    state.ws.settings.undoDelay = n
+                    state.dirtySave = true
+                } else if rest == "template:first" {
+                    if state.ws.templates.len() > 0u64 {
+                        let tpl = state.ws.templates[0].clone()
+                        state.compose = emc2.apply_template(state.compose.clone(), tpl)
+                    }
+                } else if rest == "unsub" {
+                    confirm_unsubscribe(mut state)
+                }
+            }
+            "unsub" => {
+                if rest == "cancel" { state.unsub_menu = false; state.unsub_action = .None }
+                else if rest == "reveal" { state.privacy_reveal = !state.privacy_reveal }
+                else if rest == "confirm" { confirm_unsubscribe(mut state) }
+            }
+            "reader" => {
+                if rest == "reply" { open_reply(mut state, "reply") }
+                else if rest == "replyall" { open_reply(mut state, "all") }
+                else if rest == "forward" { open_reply(mut state, "forward") }
+                else if rest == "archive" {
+                    if state.ws.find_message(state.selected.clone()) is .Some(m) {
+                        remember_undo(mut state, m.clone(), "Archived")
+                        let _ = emc2.archive(mut state.ws, state.selected.clone())
+                        state.reader_open = false
+                        state.dirtySave = true
+                    }
+                } else if rest == "pin" {
+                    if state.ws.find_message(state.selected.clone()) is .Some(m) {
+                        remember_undo(mut state, m.clone(), "Pin changed")
+                        let _ = emc2.toggle_pin(mut state.ws, state.selected.clone())
+                        state.dirtySave = true
+                    }
+                } else if rest == "unread" {
+                    if state.ws.find_message(state.selected.clone()) is .Some(m) {
+                        remember_undo(mut state, m.clone(), "Marked unread")
+                        let _ = emc2.set_read(mut state.ws, state.selected.clone(), false)
+                        state.dirtySave = true
+                    }
+                } else if rest == "handled" {
+                    if state.ws.find_message(state.selected.clone()) is .Some(m) {
+                        remember_undo(mut state, m.clone(), "Marked handled")
+                        let _ = emc2.set_handled(mut state.ws, state.selected.clone(), true, "user", "Marked handled")
+                        state.reader_open = false
+                        state.dirtySave = true
+                    }
+                } else if rest == "snooze" { state.snooze_menu = true }
+                else if rest == "tab" { state.tab_menu = true }
+                else if rest == "unsubscribe" { open_unsubscribe(mut state) }
+                else if rest == "close" { state.reader_open = false }
+                else if rest == "track" {
+                    if state.ws.find_message(state.selected.clone()) is .Some(m) {
+                        let c = emc2.add_commitment(mut state.ws, m.subject.clone(), m.accountId.clone(), m.id.clone(), "Tracked from reader", state.nowMs)
+                        state.toast = "Tracked: ${c.title}"
+                        state.toast_error = false
+                        state.dirtySave = true
+                    }
+                }
+            }
+            "snooze" => {
+                if rest == "later" { let id = state.selected.clone(); snooze_to(mut state, id, state.nowMs + 10800000i64, "Snoozed until later today") }
+                else if rest == "tomorrow" { let id = state.selected.clone(); snooze_to(mut state, id, state.nowMs + 86400000i64, "Snoozed until tomorrow") }
+                else if rest == "week" { let id = state.selected.clone(); snooze_to(mut state, id, state.nowMs + 604800000i64, "Snoozed until next week") }
+                else if rest == "menu-close" { state.snooze_menu = false }
+            }
+            "tabmenu" => state.tab_menu = rest != "close",
+            "tabmove" => {
+                if emc2.valid_category(rest.clone()) {
+                    if state.ws.find_message(state.selected.clone()) is .Some(m) {
+                        remember_undo(mut state, m.clone(), "Moved to ${emc2.category_label(rest.clone())}")
+                        let _ = emc2.move_category(mut state.ws, state.selected.clone(), rest.clone(), false)
+                        state.dirtySave = true
+                    }
+                }
+                state.tab_menu = false
+            }
+            "tabteach" => {
+                if emc2.valid_category(rest.clone()) {
+                    if state.ws.find_message(state.selected.clone()) is .Some(m) {
+                        remember_undo(mut state, m.clone(), "Rule saved for this sender")
+                        let _ = emc2.move_category(mut state.ws, state.selected.clone(), rest.clone(), true)
+                        state.dirtySave = true
+                    }
+                }
+                state.tab_menu = false
+            }
+            "contacts" => {
+                if rest == "add" {
+                    if !emc2.valid_email(state.contact_email.clone()) {
+                        state.toast = "Enter a valid contact email"; state.toast_error = true
+                    } else {
+                        let account = if state.account.is_empty() { state.ws.accounts[0].id.clone() } else { state.account.clone() }
+                        let c = emc2.Contact { accountId: account, name: state.contact_name.clone(), email: state.contact_email.clone() }
+                        let saved = emc2.add_contact(mut state.ws, mut c, state.nowMs)
+                        state.toast = "Saved ${saved.email}"; state.toast_error = false
+                        state.contact_name = ""; state.contact_email = ""
+                        state.dirtySave = true
+                    }
+                } else if rest == "import-preview" {
+                    if state.import_path.is_empty() { state.toast = "Enter a CSV or vCard path"; state.toast_error = true }
+                    else { state.pending = "import-preview" }
+                } else if rest == "import-confirm" {
+                    state.pending = "import-confirm"
+                }
+            }
+            "toast" => state.toast = "",
+            "modal" => { state.reader_open = false },
+            _ => ()
+        }
+        return
+    }
+    match id {
+        "compose" => open_compose(mut state),
+        "commands" => { state.page = "commands"; start_edit(mut state, "commands") }
+        "undo" => {
+            if state.undo_message is .Some(m) { let _ = emc2.restore_message(mut state.ws, m.clone()); state.dirtySave = true }
+            state.undo_message = .None
+            state.toast = ""
+        }
+        "sidebar:toggle" => state.sidebar_collapsed = !state.sidebar_collapsed,
+        "privacy:toggle" => { state.ws.settings.privacy = !state.ws.settings.privacy; state.dirtySave = true }
+        "today:track" => {
+            if state.ws.find_message(state.selected.clone()) is .Some(m) {
+                let c = emc2.add_commitment(mut state.ws, m.subject.clone(), m.accountId.clone(), m.id.clone(), "Tracked", state.nowMs)
+                state.toast = "Tracked: ${c.title}"; state.toast_error = false; state.dirtySave = true
+            }
+        }
+        _ => ()
+    }
+    let _ = state;
+}
+
+pub fn ui_click(mut app: bloodui.App, event: bloodui.MouseDispatch) -> bool {
+    if !(event.event is .Up(_)) { return false }
+    let .Some(element) = event.element else { return false }
+    let binding = app.get_global<UiBinding>() catch { _ => return false }
+    app.update_entity(binding.state) { state, cx =>
+        handle_click(mut state, element.value.clone())
+        let _ = try { cx.notify()? } catch { _ => () }
+        true
+    } catch { _ => false }
+}
+
+pub fn pop_last_char(s: str) -> str {
+    let n = s.len()
+    if n == 0u64 { return s.clone() }
+    let cut = n - 1u64
+    let safe = s.floor_char_boundary(cut)
+    s[0u64..safe].clone()
+}
+
+pub fn ui_key(mut app: bloodui.App, event: bloodui.KeyDownEvent, _: Option<bloodui.FocusId>) -> bool {
+    let binding = app.get_global<UiBinding>() catch { _ => return false }
+    let handled = app.update_entity(binding.state) { state, cx =>
+        let key = event.keystroke.key.clone()
+        let mods = event.keystroke.modifiers
+        if mods.platform || mods.control {
+            if key == "k" {
+                state.page = "commands"
+                start_edit(mut state, "commands")
+                let _ = try { cx.notify()? } catch { _ => () }
+                return true
+            }
+            if key == "q" { state.pending = "quit"; let _ = try { cx.notify()? } catch { _ => () }; return true }
+        }
+        if !state.editing.is_empty() {
+            if key == "escape" {
+                state.editing = ""
+                state.field_buf = ""
+            } else if key == "enter" || key == "return" {
+                commit_edit(mut state)
+            } else if key == "backspace" {
+                state.field_buf = pop_last_char(state.field_buf.clone())
+            } else if key == "space" {
+                state.field_buf.push(" ")
+            } else if key == "tab" {
+                state.field_buf.push("\t")
+            } else if !mods.control && !mods.alt && !mods.platform {
+                let ch = match event.keystroke.key_char {
+                    .Some(value) => value.clone()
+                    .None => if key.len() == 1u64 { key.clone() } else { "" }
+                }
+                if !ch.is_empty() && key != "backspace" && key != "enter" && key != "escape" && key != "up" && key != "down" && key != "left" && key != "right" {
+                    state.field_buf.push(ch.clone())
+                }
+            }
+            if state.editing == "search" { state.search = state.field_buf.clone() }
+            if state.editing == "commands" { state.commands_query = state.field_buf.clone() }
+            let _ = try { cx.notify()? } catch { _ => () }
+            return true
+        }
+
+        match key.clone() {
+            "c" => { open_compose(mut state); let _ = try { cx.notify()? } catch { _ => () }; return true }
+            "/" => { start_edit(mut state, "search"); let _ = try { cx.notify()? } catch { _ => () }; return true }
+            "i" => { state.page = "inbox"; state.tab = "primary"; let _ = try { cx.notify()? } catch { _ => () }; return true }
+            "escape" => {
+                if state.snooze_menu || state.tab_menu || state.unsub_menu { state.snooze_menu = false; state.tab_menu = false; state.unsub_menu = false }
+                else if state.reader_open { state.reader_open = false }
+                let _ = try { cx.notify()? } catch { _ => () }; return true
+            }
+            "j" | "down" => {
+                select_relative(mut state, 1i64)
+                let _ = try { cx.notify()? } catch { _ => () }; return true
+            }
+            "k" | "up" => {
+                select_relative(mut state, -1i64)
+                let _ = try { cx.notify()? } catch { _ => () }; return true
+            }
+            "o" | "enter" | "return" => {
+                if !state.selected.is_empty() { select_message(mut state, state.selected.clone()) }
+                let _ = try { cx.notify()? } catch { _ => () }; return true
+            }
+            "u" => {
+                if state.ws.find_message(state.selected.clone()) is .Some(m) {
+                    remember_undo(mut state, m.clone(), "Read state changed")
+                    let _ = emc2.toggle_read(mut state.ws, state.selected.clone())
+                    state.dirtySave = true
+                }
+                let _ = try { cx.notify()? } catch { _ => () }; return true
+            }
+            "s" => {
+                if state.ws.find_message(state.selected.clone()) is .Some(m) {
+                    remember_undo(mut state, m.clone(), "Pin changed")
+                    let _ = emc2.toggle_pin(mut state.ws, state.selected.clone())
+                    state.dirtySave = true
+                }
+                let _ = try { cx.notify()? } catch { _ => () }; return true
+            }
+            "e" => {
+                if state.ws.find_message(state.selected.clone()) is .Some(m) {
+                    remember_undo(mut state, m.clone(), "Archived")
+                    let _ = emc2.archive(mut state.ws, state.selected.clone())
+                    state.reader_open = false
+                    state.dirtySave = true
+                }
+                let _ = try { cx.notify()? } catch { _ => () }; return true
+            }
+            "b" => { state.snooze_menu = true; let _ = try { cx.notify()? } catch { _ => () }; return true }
+            "h" => {
+                if state.ws.find_message(state.selected.clone()) is .Some(m) {
+                    remember_undo(mut state, m.clone(), "Marked handled")
+                    let _ = emc2.set_handled(mut state.ws, state.selected.clone(), true, "user", "Marked handled")
+                    state.reader_open = false
+                    state.dirtySave = true
+                }
+                let _ = try { cx.notify()? } catch { _ => () }; return true
+            }
+            "r" => { open_reply(mut state, "reply"); let _ = try { cx.notify()? } catch { _ => () }; return true }
+            "a" => { open_reply(mut state, "all"); let _ = try { cx.notify()? } catch { _ => () }; return true }
+            "f" => { open_reply(mut state, "forward"); let _ = try { cx.notify()? } catch { _ => () }; return true }
+            _ => ()
+        }
+        false
+    } catch { _ => false }
+    handled
+}
+
+priv fn select_relative(mut state: UiState, delta: i64) {
+    let list = visible_messages(state.clone())
+    if list.len() == 0u64 { return () }
+    let idx: i64 = 0i64
+    let found = false
+    for i in 0..list.len() {
+        if list[i].id == state.selected { idx = i.to_i64(); found = true }
+    }
+    let next = if !found { 0i64 } else { std.num.max(0i64, std.num.min((list.len() - 1u64).to_i64(), idx + delta)) }
+    state.selected = list[next.to_u64()].id.clone()
+    state.last_clicked = ""
+}
+
+priv fn sync_core_clock(state: UiState) -> () {
+}

@@ -1,0 +1,192 @@
+namespace emc2
+
+pub fn enqueue(mut ws: Workspace, d: Draft, delaySeconds: u64, scheduledAt: Option<i64>, now: i64) -> OutboxItem {
+    let delay_ms = delaySeconds.to_i64() * 1000i64
+    let item = OutboxItem {
+        id: ws.new_id("out"),
+        accountId: d.accountId.clone(),
+        to: d.to.clone(),
+        cc: d.cc.clone(),
+        bcc: d.bcc.clone(),
+        subject: d.subject.clone(),
+        body: d.body.clone(),
+        attachments: d.attachments.clone(),
+        queuedAt: now,
+        sendAt: if scheduledAt is .Some(at) { at } else { now + delay_ms },
+        undoUntil: if delaySeconds > 0u64 { .Some(now + delay_ms) } else { .None },
+        status: if scheduledAt is .Some(_) { "scheduled" } else if delaySeconds > 0u64 { "pending" } else { "submitting" },
+        draftId: d.id.clone(),
+    }
+    ws.outbox.push(item.clone())
+    if scheduledAt is .None && delaySeconds == 0u64 {
+        let _ = submit(mut ws, item.id.clone(), now)
+        for o in ws.outbox { if o.id == item.id { return o.clone() } }
+    }
+    item
+}
+
+pub fn submit(mut ws: Workspace, id: str, now: i64) -> bool {
+    let target: Option<u64> = .None
+    for i in 0..ws.outbox.len() {
+        if ws.outbox[i].id == id { target = .Some(i) }
+    }
+    let idx = match target { .Some(i) => i, .None => return false }
+    let item = ws.outbox[idx].clone()
+    let msg_id = ws.new_id("msg")
+    let sent = Message {
+        id: msg_id.clone(),
+        accountId: item.accountId.clone(),
+        threadId: item.id.clone(),
+        direction: "sent",
+        mailbox: "sent",
+        fromName: ws.account_name(item.accountId.clone()),
+        fromEmail: {
+            if ws.find_account(item.accountId.clone()) is .Some(a) { a.address.clone() } else { "" }
+        },
+        to: item.to.clone(),
+        cc: item.cc.clone(),
+        subject: item.subject.clone(),
+        snippet: truncate_text(item.body.clone(), 90u64),
+        body: item.body.clone(),
+        date: now,
+        category: "primary",
+        read: true,
+        important: false,
+        attachments: item.attachments.clone(),
+        messageId: "<${msg_id}@example.test>",
+    }
+    ws.messages.push(sent)
+    ws.outbox[idx].status = "delivered"
+    if !item.draftId.is_empty() {
+        let _ = delete_draft(mut ws, item.draftId.clone())
+    }
+    true
+}
+
+pub fn cancel_pending(mut ws: Workspace, id: str, now: i64) -> bool {
+    let target: Option<u64> = .None
+    for i in 0..ws.outbox.len() {
+        if ws.outbox[i].id == id { target = .Some(i) }
+    }
+    let idx = match target { .Some(i) => i, .None => return false }
+    let item = ws.outbox[idx].clone()
+    if item.status != "pending" && item.status != "scheduled" { return false }
+    if !item.draftId.is_empty() {
+        if ws.find_draft(item.draftId.clone()) is .Some(_) {
+            // draft already exists; keep it intact
+        } else {
+            let d = Draft {
+                id: item.draftId.clone(),
+                accountId: item.accountId.clone(),
+                to: item.to.clone(),
+                cc: item.cc.clone(),
+                bcc: item.bcc.clone(),
+                subject: item.subject.clone(),
+                body: item.body.clone(),
+                attachments: item.attachments.clone(),
+                updatedAt: now,
+            }
+            let _ = save_draft(mut ws, mut d, now)
+        }
+    }
+    let _ = try { ws.outbox.remove(idx)? } catch { _ => ws.outbox[idx].clone() }
+    true
+}
+
+pub fn undo_send(mut ws: Workspace, id: str, now: i64) -> bool {
+    for i in 0..ws.outbox.len() {
+        if ws.outbox[i].id == id {
+            let item = ws.outbox[i].clone()
+            if item.status != "pending" { return false }
+            if item.undoUntil is .Some(until) {
+                if now > until { return false }
+            }
+            let _ = cancel_pending(mut ws, id.clone(), now)
+            return true
+        }
+    }
+    false
+}
+
+pub fn tick(mut ws: Workspace, now: i64) -> u64 {
+    let due: Vec<str> = []
+    for item in ws.outbox {
+        if item.status == "pending" || item.status == "scheduled" {
+            if item.sendAt <= now {
+                if item.undoUntil is .Some(until) {
+                    if now >= until { due.push(item.id.clone()) }
+                } else {
+                    due.push(item.id.clone())
+                }
+            }
+        }
+    }
+    let count: u64 = 0u64
+    for id in due {
+        if submit(mut ws, id.clone(), now) { count += 1u64 }
+    }
+    count
+}
+
+pub fn mark_missed(mut ws: Workspace, now: i64) -> u64 {
+    let missed: u64 = 0u64
+    for i in 0..ws.outbox.len() {
+        if ws.outbox[i].status == "pending" || ws.outbox[i].status == "scheduled" {
+            if ws.outbox[i].sendAt < now {
+                ws.outbox[i].status = "missed"
+                ws.outbox[i].lastError = "Missed while the app was not running; review before sending"
+                missed += 1u64
+            }
+        } else if ws.outbox[i].status == "submitting" {
+            ws.outbox[i].status = "unknown"
+            ws.outbox[i].lastError = "Delivery outcome unknown; check the provider before resending"
+            missed += 1u64
+        }
+    }
+    missed
+}
+
+pub fn review_required(ws: Workspace) -> Vec<OutboxItem> {
+    let out: Vec<OutboxItem> = []
+    for item in ws.outbox {
+        if item.status == "missed" || item.status == "unknown" { out.push(item.clone()) }
+    }
+    out
+}
+
+pub fn reschedule(mut ws: Workspace, id: str, at: i64) -> bool {
+    for i in 0..ws.outbox.len() {
+        if ws.outbox[i].id == id {
+            if ws.outbox[i].status != "scheduled" && ws.outbox[i].status != "missed" { return false }
+            ws.outbox[i].sendAt = at
+            ws.outbox[i].status = "scheduled"
+            ws.outbox[i].lastError = ""
+            return true
+        }
+    }
+    false
+}
+
+pub fn edit_scheduled(mut ws: Workspace, id: str, to: str, cc: str, subject: str, body: str) -> bool {
+    for i in 0..ws.outbox.len() {
+        if ws.outbox[i].id == id {
+            if ws.outbox[i].status != "scheduled" && ws.outbox[i].status != "missed" { return false }
+            ws.outbox[i].to = to.clone()
+            ws.outbox[i].cc = cc.clone()
+            ws.outbox[i].subject = subject.clone()
+            ws.outbox[i].body = body.clone()
+            return true
+        }
+    }
+    false
+}
+
+pub fn discard(mut ws: Workspace, id: str) -> bool {
+    for i in 0..ws.outbox.len() {
+        if ws.outbox[i].id == id {
+            let _ = try { ws.outbox.remove(i)? } catch { _ => ws.outbox[i].clone() }
+            return true
+        }
+    }
+    false
+}

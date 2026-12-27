@@ -1,0 +1,142 @@
+namespace emc2
+
+pub fn valid_email(text: str) -> bool {
+    let s = text.trim()
+    let at = s.find("@") catch { _ => u64.MAX }
+    if at == u64.MAX || at == 0u64 || at + 1u64 >= s.len() { return false }
+    if s.contains(" ") || s.contains("\n") { return false }
+    let domain = s[at + 1u64..s.len()]
+    domain.contains(".")
+}
+
+pub fn valid_recipients(to: str, cc: str, bcc: str) -> bool {
+    let all = "${to},${cc},${bcc}"
+    let count: u64 = 0u64
+    for part in all.split(",") {
+        let p = part.trim()
+        if p.is_empty() { continue }
+        let addr = extract_address(p.clone())
+        if !valid_email(addr) { return false }
+        count += 1u64
+    }
+    count > 0u64
+}
+
+pub fn extract_address(part: str) -> str {
+    let s = part.trim()
+    let open = s.find("<") catch { _ => return s.clone() }
+    let close = s.rfind(">") catch { _ => return s.clone() }
+    if open < close { return s[open + 1u64..close].trim() }
+    s.clone()
+}
+
+pub fn display_recipient(part: str) -> str {
+    let s = part.trim()
+    let open = s.find("<") catch { _ => return s.clone() }
+    if open > 0u64 { return s[0..open].trim() }
+    s.clone()
+}
+
+pub fn signature_suffix(body: str, signature: str) -> bool {
+    if signature.is_empty() { return false }
+    body.ends_with(signature.clone())
+}
+
+pub fn change_account(ws: Workspace, d: Draft, accountId: str) -> Draft {
+    let out = d.clone()
+    if out.accountId == accountId { return out }
+    let old_sig = ws.signature_for(out.accountId.clone())
+    let new_sig = ws.signature_for(accountId.clone())
+    if !old_sig.is_empty() && signature_suffix(out.body.clone(), old_sig.clone()) {
+        let prefix = out.body[0..out.body.len() - old_sig.len()]
+        out.body = "${prefix}${new_sig}"
+    }
+    out.accountId = accountId.clone()
+    out
+}
+
+pub fn new_draft(ws: Workspace, accountId: str) -> Draft {
+    let sig = ws.signature_for(accountId.clone())
+    Draft { accountId: accountId.clone(), body: sig, updatedAt: 0i64 }
+}
+
+pub fn reply_draft(ws: Workspace, m: Message, replyAll: bool, forward: bool, accountId: str) -> Draft {
+    let sig = ws.signature_for(accountId.clone())
+    let a = accountId.clone()
+    if forward {
+        return Draft {
+            accountId: a.clone(),
+            subject: if m.subject.starts_with("Fwd:") { m.subject.clone() } else { "Fwd: ${m.subject}" },
+            body: "${forward_body(m.clone(), 0i64)}\n${sig}",
+            inReplyTo: m.id.clone(),
+            updatedAt: 0i64,
+        }
+    }
+    let prefix = if m.subject.starts_with("Re:") { m.subject.clone() } else { "Re: ${m.subject}" }
+    let to = m.fromEmail.clone()
+    if replyAll {
+        let me = ""
+        for part in m.to.split(",") {
+            let addr = extract_address(part.clone())
+            if addr != me && !addr.is_empty() && addr != m.fromEmail { to = "${to}, ${addr}" }
+        }
+    }
+    let quoted = reply_quoted(m.clone(), 0i64)
+    Draft {
+        accountId: a.clone(),
+        to: to,
+        subject: prefix,
+        body: "${quoted}\n\n${sig}",
+        inReplyTo: m.id.clone(),
+        updatedAt: 0i64,
+    }
+}
+
+pub fn apply_template(d: Draft, template: Template) -> Draft {
+    let out = d.clone()
+    if !template.body.is_empty() {
+        if out.body.is_empty() { out.body = template.body.clone() }
+        else { out.body = "${out.body}\n\n${template.body}" }
+    }
+    if out.subject.is_empty() && !template.name.is_empty() {
+        out.subject = template.name.clone()
+    }
+    out
+}
+
+pub fn save_draft(mut ws: Workspace, mut d: Draft, now: i64) -> Draft {
+    d.updatedAt = now
+    if d.id.is_empty() { d.id = ws.new_id("draft") }
+    let found = false
+    for i in 0..ws.drafts.len() {
+        if ws.drafts[i].id == d.id { ws.drafts[i] = d.clone(); found = true; break }
+    }
+    if !found { ws.drafts.push(d.clone()) }
+    d.clone()
+}
+
+pub fn delete_draft(mut ws: Workspace, id: str) -> bool {
+    for i in 0..ws.drafts.len() {
+        if ws.drafts[i].id == id {
+            let _ = try { ws.drafts.remove(i)? } catch { _ => ws.drafts[i].clone() }
+            return true
+        }
+    }
+    false
+}
+
+pub fn draft_ready(d: Draft) -> bool {
+    valid_recipients(d.to.clone(), d.cc.clone(), d.bcc.clone()) && !d.subject.is_empty()
+}
+
+pub fn attachments_over_limit(atts: Vec<Attachment>) -> bool {
+    if atts.len() > 20u64 { return true }
+    let total: u64 = 0u64
+    for a in atts { total += a.size }
+    total > 25u64 * 1024u64 * 1024u64
+}
+
+pub fn attachment_label(a: Attachment) -> str {
+    let kb = a.size / 1024u64
+    if kb > 0u64 { "${a.filename} (${kb} KB)" } else { a.filename.clone() }
+}

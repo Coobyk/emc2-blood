@@ -1,0 +1,28 @@
+{
+  "description": "Deterministic synthetic fixture seeded by packages/emc2/seed.blood (all domains use .test).",
+  "accounts": [
+    { "id": "acc_work", "name": "Work", "address": "work@example.test", "provider": "imap" },
+    { "id": "acc_personal", "name": "Personal", "address": "personal@example.test", "provider": "imap" }
+  ],
+  "messages": [
+    { "id": "msg_1", "from": "ada@example.test", "subject": "Quarterly plan review", "category": "primary", "read": false, "important": true, "attachments": ["quarterly-plan.pdf"], "unsubscribe": "https://lists.example.test/unsubscribe/plan" },
+    { "id": "msg_2", "from": "notifications@github.com", "subject": "[emc2] Build failed on main", "category": "updates", "read": false },
+    { "id": "msg_3", "from": "billing@example.test", "subject": "Invoice 2041 paid", "category": "transactions", "read": true },
+    { "id": "msg_4", "from": "news@example.test", "subject": "This week in developer tools", "category": "newsletters", "read": false, "unsubscribe": "mailto:unsubscribe@example.test?subject=unsubscribe" },
+    { "id": "msg_5", "from": "sam@example.test", "subject": "Dinner on Friday?", "category": "primary", "read": false, "important": true },
+    { "id": "msg_6", "from": "hello@shortwave.example.test", "subject": "Your weekly digest", "category": "social", "read": true },
+    { "id": "msg_7", "from": "deals@skyline.example.test", "subject": "Flash sale: 30% off", "category": "promotions", "read": false, "unsubscribe": "https://skyline.example.test/unsubscribe" },
+    { "id": "msg_8", "subject": "Re: Quarterly plan review", "direction": "sent", "mailbox": "sent" },
+    { "id": "msg_9", "subject": "Archived proposal", "mailbox": "archive" },
+    { "id": "msg_10", "subject": "Reminder: dentist appointment", "category": "updates", "snoozedUntil": "now + 2 days" },
+    { "id": "msg_11", "from": "security@example.test", "subject": "New sign-in detected", "category": "primary", "important": true, "read": false },
+    { "id": "msg_12", "subject": "Handled note", "handled": true, "handledBy": "autopilot" }
+  ],
+  "contacts": ["Ada Lovelace <ada@example.test>", "Sam <sam@example.test>", "Grace Hopper <grace@example.test>"],
+  "rules": [{ "account": "acc_work", "sender": "notifications@github.com", "tab": "updates" }],
+  "templates": ["Follow up"],
+  "signatures": ["Work", "Personal"],
+  "savedViews": ["Unread work"],
+  "events": ["Plan review (all day)", "Dinner 20:00-22:00"],
+  "commitments": ["Review quarterly plan (open)", "Confirm dinner booking (waiting)"]
+}

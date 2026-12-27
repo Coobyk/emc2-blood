@@ -1,0 +1,143 @@
+namespace emc2
+
+priv fn seed_message(
+    id: str, accountId: str, threadId: str, fromName: str, fromEmail: str, to: str,
+    subject: str, snippet: str, body: str, date: i64, category: str,
+    read: bool, important: bool, mailbox: str = "inbox", direction: str = "received"
+) -> Message {
+    Message {
+        id: id.clone(), accountId: accountId.clone(), threadId: threadId.clone(),
+        direction: direction.clone(), mailbox: mailbox.clone(),
+        fromName: fromName.clone(), fromEmail: fromEmail.clone(), to: to.clone(),
+        subject: subject.clone(), snippet: snippet.clone(), body: body.clone(),
+        date, category: category.clone(), read, important,
+        messageId: "<${id}@example.test>"
+    }
+}
+
+pub fn default_workspace(now: i64) -> Workspace {
+    let hour = 3600000i64
+    let day = 86400000i64
+    let ws = Workspace {}
+    ws.settings = Settings { openingView: "today", undoDelay: 10u64 }
+    ws.accounts = [
+        Account { id: "acc_work", name: "Work", address: "work@example.test", provider: "imap", color: 1u8 },
+        Account { id: "acc_personal", name: "Personal", address: "personal@example.test", provider: "imap", color: 2u8 }
+    ]
+    let msg1 = seed_message("msg_1", "acc_work", "thr_1", "Ada Lovelace", "ada@example.test",
+        "work@example.test", "Quarterly plan review",
+        "Please review the attached quarterly plan before Thursday.",
+        "Hi,\n\nPlease review the attached quarterly plan before Thursday. I have highlighted the two open risks in section 3.\n\nThanks,\nAda",
+        now - hour, "primary", false, true)
+    let msg1_mut = msg1
+    msg1_mut.attachments = [Attachment { id: "att_1", filename: "quarterly-plan.pdf", mime: "application/pdf", size: 148000u64 }]
+    msg1_mut.unsubscribe = .Some(Unsubscribe { kind: "https", target: "https://lists.example.test/unsubscribe/plan" })
+
+    let msg2 = seed_message("msg_2", "acc_work", "thr_2", "GitHub", "notifications@github.com",
+        "work@example.test", "[emc2] Build failed on main",
+        "The nightly build for main failed in the release job.",
+        "The nightly build for main failed in the release job. See the workflow run for details.",
+        now - 2i64 * hour, "updates", false, false)
+    let msg3 = seed_message("msg_3", "acc_work", "thr_3", "Billing", "billing@example.test",
+        "work@example.test", "Invoice 2041 paid",
+        "Your invoice 2041 was paid successfully.",
+        "Your invoice 2041 was paid successfully. Thank you.",
+        now - 5i64 * hour, "transactions", true, false)
+    let msg4 = seed_message("msg_4", "acc_work", "thr_4", "Release Notes", "news@example.test",
+        "work@example.test", "This week in developer tools",
+        "Five new features for faster builds.",
+        "Five new features for faster builds. Read the full roundup online.",
+        now - day, "newsletters", false, false)
+    let msg4_mut = msg4
+    let msg4_mut = msg4_mut
+    msg4_mut.unsubscribe = .Some(Unsubscribe { kind: "mailto", target: "mailto:unsubscribe@example.test?subject=unsubscribe" })
+
+    let msg5 = seed_message("msg_5", "acc_personal", "thr_5", "Sam", "sam@example.test",
+        "personal@example.test", "Dinner on Friday?",
+        "Are you still up for dinner on Friday around 8?",
+        "Hey,\n\nAre you still up for dinner on Friday around 8? Let me know and I will book the table.\n\nSam",
+        now - 3i64 * hour, "primary", false, true)
+    let msg6 = seed_message("msg_6", "acc_personal", "thr_6", "Shortwave", "hello@shortwave.example.test",
+        "personal@example.test", "Your weekly digest",
+        "The top stories you missed this week.",
+        "The top stories you missed this week. Unsubscribe at any time.",
+        now - day - 4i64 * hour, "social", true, false)
+    let msg7 = seed_message("msg_7", "acc_work", "thr_7", "Skyline Travel", "deals@skyline.example.test",
+        "work@example.test", "Flash sale: 30% off",
+        "Book this week and save 30%.",
+        "Book this week and save 30% on selected routes.",
+        now - day - 7i64 * hour, "promotions", false, false)
+    let msg7_mut = msg7
+    let msg7_mut = msg7_mut
+    msg7_mut.unsubscribe = .Some(Unsubscribe { kind: "https", target: "https://skyline.example.test/unsubscribe" })
+
+    let msg8 = seed_message("msg_8", "acc_work", "thr_8", "Me", "work@example.test",
+        "ada@example.test", "Re: Quarterly plan review",
+        "Looks good, I will add comments by Wednesday.",
+        "Hi Ada,\n\nLooks good, I will add comments by Wednesday.\n\nMe",
+        now - 2i64 * day, "primary", true, false, "sent", "sent")
+    let msg9 = seed_message("msg_9", "acc_work", "thr_9", "Old Vendor", "sales@vendor.example.test",
+        "work@example.test", "Archived proposal",
+        "The archived proposal from last quarter.",
+        "The archived proposal from last quarter.",
+        now - 6i64 * day, "primary", true, false, "archive", "received")
+    let msg10 = seed_message("msg_10", "acc_personal", "thr_10", "Calendar", "calendar@example.test",
+        "personal@example.test", "Reminder: dentist appointment",
+        "Your appointment is next Tuesday at 10:30.",
+        "Your appointment is next Tuesday at 10:30.",
+        now - 4i64 * day, "updates", true, false)
+    let msg10_mut = msg10
+    let msg10_mut = msg10_mut
+    msg10_mut.snoozedUntil = .Some(now + 2i64 * day)
+    let msg11 = seed_message("msg_11", "acc_work", "thr_11", "Security", "security@example.test",
+        "work@example.test", "New sign-in detected",
+        "A new sign-in to your account was detected.",
+        "A new sign-in to your account was detected from a new device. If this was you, no action is needed.",
+        now - 30i64 * 60000i64, "primary", false, true)
+    let msg12 = seed_message("msg_12", "acc_work", "thr_12", "Older note", "notes@example.test",
+        "work@example.test", "Handled note",
+        "This was handled by a triage rule.",
+        "This was handled by a triage rule.",
+        now - 3i64 * day, "updates", true, false)
+    let msg12_mut = msg12
+    let msg12_mut = msg12_mut
+    msg12_mut.handled = true
+    msg12_mut.handledBy = "autopilot"
+    msg12_mut.handledReason = "Low-value update"
+
+    ws.messages = [msg1_mut, msg2, msg3, msg4_mut, msg5, msg6, msg7_mut, msg8, msg9, msg10_mut, msg11, msg12_mut]
+    ws.contacts = [
+        Contact { id: "con_1", accountId: "acc_work", name: "Ada Lovelace", email: "ada@example.test", updatedAt: now },
+        Contact { id: "con_2", accountId: "acc_personal", name: "Sam", email: "sam@example.test", updatedAt: now },
+        Contact { id: "con_3", accountId: "acc_work", name: "Grace Hopper", email: "grace@example.test", updatedAt: now }
+    ]
+    ws.templates = [
+        Template { id: "tpl_1", name: "Follow up", body: "Hi,\n\nJust following up on this.\n\nThanks" }
+    ]
+    ws.signatures = [
+        Signature { id: "sig_1", accountId: "acc_work", body: "--\nWork\nwork@example.test" },
+        Signature { id: "sig_2", accountId: "acc_personal", body: "--\nPersonal\npersonal@example.test" }
+    ]
+    ws.rules = [
+        SenderRule { id: "rule_1", accountId: "acc_work", sender: "notifications@github.com", tab: "updates", label: "", enabled: true, futureOnly: true, order: 1u64 }
+    ]
+    ws.savedViews = [
+        SavedView { id: "view_1", name: "Unread work", query: "is:unread", accountId: "acc_work", mailbox: "inbox", tab: "all", pinned: true, sort: "newest" }
+    ]
+    ws.drafts = [
+        Draft { id: "draft_1", accountId: "acc_work", to: "ada@example.test", subject: "Notes", body: "I will review this afternoon.", updatedAt: now - hour }
+    ]
+    let today = date_of_ms(now)
+    ws.events = [
+        CalendarEvent { id: "evt_1", title: "Plan review", date: today.clone(), allDay: true, notes: "Review quarterly plan", accountId: "acc_work", sourceMessageId: "msg_1" },
+        CalendarEvent { id: "evt_2", title: "Dinner", date: today.clone(), allDay: false, startMin: 1200u32, endMin: 1320u32, notes: "With Sam", accountId: "acc_personal", sourceMessageId: "msg_5" }
+    ]
+    ws.commitments = [
+        Commitment { id: "cmt_1", title: "Review quarterly plan", state: "open", accountId: "acc_work", sourceMessageId: "msg_1", reason: "Needs reply", createdAt: now - hour },
+        Commitment { id: "cmt_2", title: "Confirm dinner booking", state: "waiting", accountId: "acc_personal", sourceMessageId: "msg_5", reason: "Waiting on Sam", createdAt: now - 2i64 * hour }
+    ]
+    ws.lastSync = now
+    ws.firstImportDone = true
+    ws.seedDone = true
+    ws
+}

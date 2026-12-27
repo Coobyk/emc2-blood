@@ -1,0 +1,193 @@
+namespace emc2
+
+pub enum BackupError { PassphraseTooShort, WrongPassphrase, Malformed, Crypto }
+
+@derive(std.Json)
+pub struct BackupEnvelope {
+    pub magic: str = ""
+    pub salt: str = ""
+    pub nonce: str = ""
+    pub data: str = ""
+}
+
+@derive(std.Json)
+pub struct BackupFlags {
+    pub id: str = ""
+    pub read: bool = false
+    pub pinned: bool = false
+    pub snoozedUntil: Option<i64> = .None
+    pub handled: bool = false
+    pub handledBy: str = ""
+    pub handledReason: str = ""
+    pub category: str = "primary"
+    pub manualCategory: bool = false
+    pub labels: Vec<str> = []
+}
+
+@derive(std.Json)
+pub struct BackupPayload {
+    pub version: u32 = 1u32
+    pub messageFlags: Vec<BackupFlags> = []
+    pub commitments: Vec<Commitment> = []
+    pub projects: Vec<Project> = []
+    pub decisions: Vec<Decision> = []
+    pub rules: Vec<SenderRule> = []
+    pub templates: Vec<Template> = []
+    pub signatures: Vec<Signature> = []
+    pub drafts: Vec<Draft> = []
+    pub savedViews: Vec<SavedView> = []
+    pub autoLabels: Vec<AutoLabel> = []
+}
+
+pub struct MergeReport {
+    pub flags: u64 = 0u64
+    pub commitments: u64 = 0u64
+    pub projects: u64 = 0u64
+    pub decisions: u64 = 0u64,
+    pub rules: u64 = 0u64,
+    pub templates: u64 = 0u64,
+    pub signatures: u64 = 0u64,
+    pub drafts: u64 = 0u64,
+    pub savedViews: u64 = 0u64,
+    pub autoLabels: u64 = 0u64,
+    pub skipped: u64 = 0u64,
+}
+
+pub fn payload_from_workspace(ws: Workspace) -> BackupPayload {
+    let flags: Vec<BackupFlags> = []
+    for m in ws.messages {
+        flags.push(BackupFlags {
+            id: m.id.clone(), read: m.read, pinned: m.pinned,
+            snoozedUntil: m.snoozedUntil, handled: m.handled,
+            handledBy: m.handledBy.clone(), handledReason: m.handledReason.clone(),
+            category: m.category.clone(), manualCategory: m.manualCategory,
+            labels: m.labels.clone(),
+        })
+    }
+    BackupPayload {
+        version: 1u32,
+        messageFlags: flags,
+        commitments: ws.commitments.clone(),
+        projects: ws.projects.clone(),
+        decisions: ws.decisions.clone(),
+        rules: ws.rules.clone(),
+        templates: ws.templates.clone(),
+        signatures: ws.signatures.clone(),
+        drafts: ws.drafts.clone(),
+        savedViews: ws.savedViews.clone(),
+        autoLabels: ws.autoLabels.clone(),
+    }
+}
+
+pub fn export_backup(ws: Workspace, passphrase: str) -> str needs { std.sys.Random } fails { BackupError, std.os.Errno } {
+    if passphrase.len() < 12u64 { fail BackupError.PassphraseTooShort }
+    let salt = std.sys.Random.bytes(16u64)?
+    let nonce = std.sys.Random.bytes(12u64)?
+    let pw_bytes = std.bytes.of_str(passphrase.clone())
+    let key = std.crypto.argon2id(pw_bytes.view_of(), salt.view_of(), 32768u32, 2u32, 1u32, 32u64) catch {
+        _ => { fail BackupError.Crypto }
+    }
+    let payload = payload_from_workspace(ws)
+    let plain = std.json.encode(payload)
+    let sealed = std.bytes.Bytes.new()
+    let aad_bytes = std.bytes.of_str("emc2-backup-v1")
+    let plain_bytes = std.bytes.of_str(plain.clone())
+    std.crypto.aes_gcm_seal(key.view_of(), nonce.view_of(), aad_bytes.view_of(), plain_bytes.view_of(), mut sealed) catch {
+        _ => { fail BackupError.Crypto }
+    }
+    let envelope = BackupEnvelope {
+        magic: "EMC2BAK1",
+        salt: std.enc.hex_str(salt.view_of()),
+        nonce: std.enc.hex_str(nonce.view_of()),
+        data: std.enc.hex_str(sealed.view_of()),
+    }
+    std.json.encode_pretty(envelope)
+}
+
+pub fn decode_backup(text: str, passphrase: str) -> BackupPayload fails { BackupError } {
+    if passphrase.len() < 12u64 { fail BackupError.PassphraseTooShort }
+    let envelope = std.json.decode<BackupEnvelope>(text.clone()) catch { _ => fail BackupError.Malformed }
+    if envelope.magic != "EMC2BAK1" { fail BackupError.Malformed }
+    let salt = std.enc.hex_decode_vec(envelope.salt.clone()) catch { _ => fail BackupError.Malformed }
+    let nonce = std.enc.hex_decode_vec(envelope.nonce.clone()) catch { _ => fail BackupError.Malformed }
+    let sealed = std.enc.hex_decode_vec(envelope.data.clone()) catch { _ => fail BackupError.Malformed }
+    if salt.len() < 8u64 || nonce.len() != 12u64 { fail BackupError.Malformed }
+    let pw_bytes = std.bytes.of_str(passphrase.clone())
+    let key = std.crypto.argon2id(pw_bytes.view_of(), salt.view_of(), 32768u32, 2u32, 1u32, 32u64) catch {
+        _ => { fail BackupError.Crypto }
+    }
+    let plain = std.bytes.Bytes.new()
+    let aad_bytes = std.bytes.of_str("emc2-backup-v1")
+    std.crypto.aes_gcm_open(key.view_of(), nonce.view_of(), aad_bytes.view_of(), sealed.view_of(), mut plain) catch {
+        _ => { fail BackupError.WrongPassphrase }
+    }
+    let decoded = plain.to_str() catch { _ => fail BackupError.Malformed }
+    std.json.decode<BackupPayload>(decoded) catch { _ => fail BackupError.Malformed }
+}
+
+pub fn merge_backup(mut ws: Workspace, payload: BackupPayload, now: i64) -> MergeReport {
+    let report = MergeReport {}
+    for f in payload.messageFlags {
+        if ws.find_message_index(f.id.clone()) is .Some(i) {
+            ws.messages[i].read = f.read
+            if !ws.messages[i].pinned && f.pinned { ws.messages[i].pinned = true }
+            if ws.messages[i].snoozedUntil is .None && f.snoozedUntil is .Some(_) { ws.messages[i].snoozedUntil = f.snoozedUntil }
+            ws.messages[i].handled = f.handled
+            ws.messages[i].handledBy = f.handledBy.clone()
+            ws.messages[i].handledReason = f.handledReason.clone()
+            if valid_category(f.category.clone()) { ws.messages[i].category = f.category.clone() }
+            ws.messages[i].manualCategory = f.manualCategory
+            for l in f.labels { if !ws.messages[i].labels.contains(l.clone()) { ws.messages[i].labels.push(l.clone()) } }
+            report.flags += 1u64
+        } else { report.skipped += 1u64 }
+    }
+    for c in payload.commitments {
+        let exists = false
+        for x in ws.commitments.clone() { if x.id == c.id { exists = true } }
+        if !exists { ws.commitments.push(c.clone()); report.commitments += 1u64 }
+    }
+    for p in payload.projects {
+        let exists = false
+        for x in ws.projects.clone() { if x.id == p.id { exists = true } }
+        if !exists { ws.projects.push(p.clone()); report.projects += 1u64 }
+    }
+    for d in payload.decisions {
+        let exists = false
+        for x in ws.decisions.clone() { if x.id == d.id { exists = true } }
+        if !exists { ws.decisions.push(d.clone()); report.decisions += 1u64 }
+    }
+    for r in payload.rules {
+        let exists = false
+        for x in ws.rules.clone() { if x.id == r.id { exists = true } }
+        if !exists { ws.rules.push(r.clone()); report.rules += 1u64 }
+    }
+    for t in payload.templates {
+        let exists = false
+        for x in ws.templates.clone() { if x.id == t.id { exists = true } }
+        if !exists { ws.templates.push(t.clone()); report.templates += 1u64 }
+    }
+    for sig in payload.signatures {
+        let exists = false
+        for x in ws.signatures.clone() { if x.id == sig.id { exists = true } }
+        if !exists { ws.signatures.push(sig.clone()); report.signatures += 1u64 }
+    }
+    for d in payload.drafts {
+        if ws.find_draft(d.id.clone()) is .None {
+            let draft = d.clone()
+            draft.updatedAt = if draft.updatedAt == 0i64 { now } else { draft.updatedAt }
+            ws.drafts.push(draft)
+            report.drafts += 1u64
+        }
+    }
+    for v in payload.savedViews {
+        let exists = false
+        for x in ws.savedViews.clone() { if x.id == v.id { exists = true } }
+        if !exists { ws.savedViews.push(v.clone()); report.savedViews += 1u64 }
+    }
+    for l in payload.autoLabels {
+        let exists = false
+        for x in ws.autoLabels.clone() { if x.id == l.id { exists = true } }
+        if !exists { ws.autoLabels.push(l.clone()); report.autoLabels += 1u64 }
+    }
+    report
+}

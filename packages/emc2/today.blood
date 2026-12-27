@@ -1,0 +1,139 @@
+namespace emc2
+
+pub fn add_commitment(mut ws: Workspace, title: str, accountId: str, sourceMessageId: str, reason: str, now: i64) -> Commitment {
+    let commitment = Commitment {
+        id: ws.new_id("cmt"),
+        title: title.clone(),
+        state: "open",
+        accountId: accountId.clone(),
+        sourceMessageId: sourceMessageId.clone(),
+        reason: reason.clone(),
+        createdAt: now,
+    }
+    ws.commitments.push(commitment.clone())
+    commitment
+}
+
+pub fn set_commitment_state(mut ws: Workspace, id: str, state: str) -> bool {
+    if state != "open" && state != "waiting" && state != "completed" && state != "cancelled" { return false }
+    for i in 0..ws.commitments.len() {
+        if ws.commitments[i].id == id {
+            ws.commitments[i].state = state.clone()
+            return true
+        }
+    }
+    false
+}
+
+pub fn complete_commitment(mut ws: Workspace, id: str) -> bool {
+    set_commitment_state(mut ws, id, "completed")
+}
+
+pub fn reopen_commitment(mut ws: Workspace, id: str) -> bool {
+    set_commitment_state(mut ws, id, "open")
+}
+
+pub fn commitments_in(ws: Workspace, state: str) -> Vec<Commitment> {
+    let out: Vec<Commitment> = []
+    for c in ws.commitments {
+        if c.state == state { out.push(c.clone()) }
+    }
+    out.sort_by { (a: Commitment, b: Commitment) -> std.Ordering => b.createdAt.cmp(a.createdAt) }
+    out
+}
+
+pub fn remove_commitment(mut ws: Workspace, id: str) -> bool {
+    for i in 0..ws.commitments.len() {
+        if ws.commitments[i].id == id {
+            let _ = try { ws.commitments.remove(i)? } catch { _ => ws.commitments[i].clone() }
+            return true
+        }
+    }
+    false
+}
+
+pub fn add_project(mut ws: Workspace, name: str, messageIds: Vec<str>, accounts: Vec<str>) -> Project {
+    let project = Project { id: ws.new_id("proj"), name: name.clone(), messageIds: messageIds.clone(), accounts: accounts.clone() }
+    ws.projects.push(project.clone())
+    project
+}
+
+pub fn link_project_message(mut ws: Workspace, projectId: str, messageId: str) -> bool {
+    for i in 0..ws.projects.len() {
+        if ws.projects[i].id == projectId {
+            if !ws.projects[i].messageIds.contains(messageId.clone()) {
+                ws.projects[i].messageIds.push(messageId.clone())
+            }
+            return true
+        }
+    }
+    false
+}
+
+pub fn add_decision(mut ws: Workspace, projectId: str, text: str, messageIds: Vec<str>, now: i64) -> Decision {
+    let decision = Decision { id: ws.new_id("dec"), projectId: projectId.clone(), text: text.clone(), messageIds: messageIds.clone(), at: now }
+    ws.decisions.push(decision.clone())
+    decision
+}
+
+pub fn can_combine_accounts(project: Project) -> bool {
+    project.accounts.len() <= 1u64
+}
+
+pub fn quick_track_draft(m: Message) -> Commitment {
+    Commitment {
+        title: if m.subject.is_empty() { "Untitled mail" } else { m.subject.clone() },
+        state: "open",
+        accountId: m.accountId.clone(),
+        sourceMessageId: m.id.clone(),
+        reason: "Needs reply",
+        createdAt: 0i64,
+    }
+}
+
+pub fn today_counts(ws: Workspace) -> (u64, u64, u64) {
+    (
+        commitments_in(ws.clone(), "open").len(),
+        commitments_in(ws.clone(), "waiting").len(),
+        commitments_in(ws.clone(), "completed").len(),
+    )
+}
+
+pub fn cleanup_account(mut ws: Workspace, accountId: str) -> u64 {
+    let removed: u64 = 0u64
+    let keep_cmt: Vec<Commitment> = []
+    for c in ws.commitments {
+        if c.accountId == accountId { removed += 1u64 } else { keep_cmt.push(c.clone()) }
+    }
+    ws.commitments = keep_cmt
+    let keep_dec: Vec<Decision> = []
+    for d in ws.decisions {
+        if find_project(ws.clone(), d.projectId.clone()) is .Some(p) && p.accounts.contains(accountId.clone()) {
+            removed += 1u64
+        } else { keep_dec.push(d.clone()) }
+    }
+    ws.decisions = keep_dec
+    let keep_rules: Vec<SenderRule> = []
+    for r in ws.rules {
+        if r.accountId == accountId { removed += 1u64 } else { keep_rules.push(r.clone()) }
+    }
+    ws.rules = keep_rules
+    let keep_labels: Vec<AutoLabel> = []
+    for l in ws.autoLabels {
+        if l.accountId == accountId { removed += 1u64 } else { keep_labels.push(l.clone()) }
+    }
+    ws.autoLabels = keep_labels
+    let keep_views: Vec<SavedView> = []
+    for v in ws.savedViews {
+        if v.accountId == accountId { removed += 1u64 } else { keep_views.push(v.clone()) }
+    }
+    ws.savedViews = keep_views
+    removed
+}
+
+pub fn find_project(ws: Workspace, id: str) -> Option<Project> {
+    for p in ws.projects {
+        if p.id == id { return .Some(p.clone()) }
+    }
+    .None
+}

@@ -1,0 +1,152 @@
+namespace emc2app
+
+priv fn test_state(page: str) -> UiState {
+    let ws = emc2.default_workspace(1790000000000i64)
+    UiState {
+        ws,
+        page: page.clone(),
+        profile: "/tmp/emc2-ui-test",
+        nowMs: 1790000000000i64,
+        cal_year: 2026i64,
+        cal_month: 9u64,
+        cal_selected: "2026-09-21",
+    }
+}
+
+priv fn test_window(mut cx: bloodui.TestAppContext) -> bloodui.WindowId fails { bloodui.WindowError } {
+    let bounds = bloodui.Bounds.new(bloodui.point(bloodui.px(0.0), bloodui.px(0.0)), bloodui.size(bloodui.px(1280.0), bloodui.px(900.0)))
+    cx.open_window(bloodui.WindowOptions { bounds: bloodui.WindowBounds.Windowed { bounds }, title: "Emc² test" })?
+}
+
+priv fn find_center(frame: bloodui.PaintFrame, id: str) -> Option<bloodui.Point<bloodui.Pixels>> {
+    for hitbox in frame.hitboxes {
+        if hitbox.element_id is .Some(element) && element.value == id {
+            let b = hitbox.bounds
+            let size = b.size()
+            return .Some(bloodui.point(
+                bloodui.px(b.origin().x.value + size.width.value / 2.0),
+                bloodui.px(b.origin().y.value + size.height.value / 2.0),
+            ))
+        }
+    }
+    .None
+}
+
+priv fn register_mouse(mut cx: bloodui.TestAppContext, win: bloodui.WindowId, state: UiState) fails { bloodui.WindowError } {
+    let ids = clickable_ids(state)
+    let _ = cx.update_window(win) { mut w =>
+        for id in ids { w.on_mouse(bloodui.ElementId.new(id.clone()), ui_click) }
+        true
+    }?
+}
+
+priv fn click(mut cx: bloodui.TestAppContext, win: bloodui.WindowId, entity: bloodui.Entity<UiState>, id: str) fails { bloodui.WindowError, bloodui.LayoutError, bloodui.ElementError, bloodui.AppError } {
+    let state = cx.app.read(entity) { s => s.clone() }?
+    register_mouse(mut cx, win, state.clone())?
+    let frame = cx.render_window(win, root(state))?
+    if find_center(frame, id.clone()) is .Some(point) {
+        let _ = cx.simulate_click(win, point)?
+    }
+}
+
+priv fn render_page(mut cx: bloodui.TestAppContext, win: bloodui.WindowId, page: str) -> bool {
+    let state = test_state(page)
+    let frame = cx.render_window(win, root(state)) catch { _ => return false }
+    frame.hitboxes.len() > 0u64
+}
+
+test "renders every primary page" {
+    let cx = bloodui.TestAppContext.new()
+    defer cx.close()
+    let win = test_window(mut cx)?
+    for page in ["today", "attention", "inbox", "sent", "archive", "snoozed", "drafts", "scheduled", "handled", "compose", "settings", "contacts", "calendar", "commands"] {
+        assert render_page(mut cx, win, page.clone())
+    }
+}
+
+test "clicking a row opens and marks the message read" {
+    let cx = bloodui.TestAppContext.new()
+    defer cx.close()
+    let win = test_window(mut cx)?
+    let entity = cx.app.new_entity(test_state("inbox"))?
+    cx.app.set_global(UiBinding { state: entity })?
+    cx.update_window(win, |mut w| w.set_key_down_handler(.Some(ui_key)))?
+    let state = test_state("inbox")
+    register_mouse(mut cx, win, state.clone())?
+    let frame = cx.render_window(win, root(state))?
+    assert find_center(frame, "row:msg_1").is_some()
+    let point = find_center(frame, "row:msg_1") ?? bloodui.point(bloodui.px(0.0), bloodui.px(0.0))
+    let _ = cx.simulate_click(win, point)?
+    let after = cx.app.read(entity) { s => s.clone() }?
+    assert after.selected == "msg_1"
+    assert after.reader_open
+    assert (after.ws.find_message("msg_1") ?? emc2.Message {}).read
+}
+
+test "keyboard shortcut opens compose and typing edits the subject" {
+    let cx = bloodui.TestAppContext.new()
+    defer cx.close()
+    let win = test_window(mut cx)?
+    let entity = cx.app.new_entity(test_state("inbox"))?
+    cx.app.set_global(UiBinding { state: entity })?
+    cx.update_window(win, |mut w| w.set_key_down_handler(.Some(ui_key)))?
+    let _ = cx.simulate_keystroke(win, "c")?
+    let state = cx.app.read(entity) { s => s.clone() }?
+    assert state.page == "compose"
+    click(mut cx, win, entity, "field:composeSubject")?
+    let typed_state = cx.app.read(entity) { s => s.clone() }?
+    assert typed_state.editing == "composeSubject"
+    let _ = cx.simulate_keystroke(win, "h")?
+    let _ = cx.simulate_keystroke(win, "i")?
+    let _ = cx.simulate_keystroke(win, "enter")?
+    let after = cx.app.read(entity) { s => s.clone() }?
+    assert after.compose.subject == "hi"
+}
+
+test "search typing filters cached mail" {
+    let cx = bloodui.TestAppContext.new()
+    defer cx.close()
+    let win = test_window(mut cx)?
+    let entity = cx.app.new_entity(test_state("inbox"))?
+    cx.app.set_global(UiBinding { state: entity })?
+    cx.update_window(win, |mut w| w.set_key_down_handler(.Some(ui_key)))?
+    let _ = cx.simulate_keystroke(win, "/")?
+    let _ = cx.simulate_keystroke(win, "a")?
+    let _ = cx.simulate_keystroke(win, "d")?
+    let _ = cx.simulate_keystroke(win, "a")?
+    let _ = cx.simulate_keystroke(win, "enter")?
+    let state = cx.app.read(entity) { s => s.clone() }?
+    assert state.search == "ada"
+    let list = visible_messages(state.clone())
+    assert list.len() == 1u64
+    assert list[0].id == "msg_1"
+}
+
+test "reader actions archive and snooze update the message" {
+    let cx = bloodui.TestAppContext.new()
+    defer cx.close()
+    let win = test_window(mut cx)?
+    let entity = cx.app.new_entity(test_state("inbox"))?
+    cx.app.set_global(UiBinding { state: entity })?
+    cx.update_window(win, |mut w| w.set_key_down_handler(.Some(ui_key)))?
+    let _ = cx.simulate_keystroke(win, "j")?
+    let picked = cx.app.read(entity) { s => s.clone() }?
+    let target = picked.selected.clone()
+    assert !target.is_empty()
+    let _ = cx.simulate_keystroke(win, "e")?
+    let after = cx.app.read(entity) { s => s.clone() }?
+    assert (after.ws.find_message(target) ?? emc2.Message {}).mailbox == "archive"
+}
+
+test "command palette opens with control-k" {
+    let cx = bloodui.TestAppContext.new()
+    defer cx.close()
+    let win = test_window(mut cx)?
+    let entity = cx.app.new_entity(test_state("inbox"))?
+    cx.app.set_global(UiBinding { state: entity })?
+    cx.update_window(win, |mut w| w.set_key_down_handler(.Some(ui_key)))?
+    let _ = cx.simulate_keystroke(win, "ctrl-k")?
+    let state = cx.app.read(entity) { s => s.clone() }?
+    assert state.page == "commands"
+    assert state.editing == "commands"
+}

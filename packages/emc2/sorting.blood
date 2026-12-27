@@ -1,0 +1,337 @@
+namespace emc2
+
+pub struct Classification {
+    pub category: str = "primary"
+    pub important: bool = false
+    pub relevance: u8 = 0u8
+    pub reason: str = "local sorting"
+}
+
+pub fn looks_newsletter(m: Message) -> bool {
+    let text = ascii_lower("${m.fromEmail} ${m.fromName} ${m.subject}")
+    text.contains("newsletter") || text.contains("digest") || text.contains("news@") || text.contains("weekly roundup") || text.contains("release notes")
+}
+
+pub fn looks_promotion(m: Message) -> bool {
+    let text = ascii_lower("${m.fromEmail} ${m.fromName} ${m.subject}")
+    text.contains("promotion") || text.contains("deals@") || text.contains("deal") || text.contains("sale") || text.contains("offer") || text.contains("marketing")
+}
+
+pub fn looks_transaction(m: Message) -> bool {
+    let text = ascii_lower("${m.fromEmail} ${m.fromName} ${m.subject}")
+    text.contains("invoice") || text.contains("receipt") || text.contains("billing") || text.contains("payment") || text.contains("order") || text.contains("bank") || text.contains("statement")
+}
+
+pub fn looks_social(m: Message) -> bool {
+    let text = ascii_lower("${m.fromEmail} ${m.fromName} ${m.subject}")
+    text.contains("social") || text.contains("linkedin") || text.contains("twitter") || text.contains("facebook") || text.contains("instagram") || text.contains("follow")
+}
+
+pub fn looks_security(m: Message) -> bool {
+    let text = ascii_lower("${m.fromEmail} ${m.fromName} ${m.subject}")
+    text.contains("security") || text.contains("sign-in") || text.contains("sign in") || text.contains("verification") || text.contains("password") || text.contains("2fa")
+}
+
+pub fn is_correspondent(ws: Workspace, m: Message) -> bool {
+    for contact in ws.contacts {
+        if contact.accountId == m.accountId && fold_equals(contact.email, m.fromEmail) { return true }
+    }
+    false
+}
+
+pub fn local_classification(ws: Workspace, m: Message) -> Classification {
+    if looks_security(m) {
+        return Classification { category: "primary", important: true, relevance: 3u8, reason: "security mail stays in Primary" }
+    }
+    let category = "primary"
+    if looks_newsletter(m) { category = "newsletters" }
+    else if looks_promotion(m) { category = "promotions" }
+    else if looks_transaction(m) { category = "transactions" }
+    else if looks_social(m) { category = "social" }
+    else if m.direction == "received" && is_correspondent(ws, m.clone()) { category = "primary" }
+
+    let text = ascii_lower("${m.subject} ${m.snippet} ${m.body}")
+    let urgent = text.contains("urgent") || text.contains("asap") || text.contains("action required") || text.contains("please review") || text.contains("deadline")
+    let important = category == "primary" && (m.important || urgent || is_correspondent(ws, m.clone()))
+    let relevance: u8 = if important { 3u8 } else if category == "primary" { 2u8 } else if category == "transactions" { 1u8 } else { 0u8 }
+    Classification { category, important, relevance, reason: "local sorting" }
+}
+
+fn rule_matches(rule: SenderRule, m: Message) -> bool {
+    if !rule.enabled || rule.accountId != m.accountId { return false }
+    if !rule.sender.is_empty() {
+        let sender = ascii_lower(rule.sender)
+        let from = ascii_lower("${m.fromName} ${m.fromEmail}")
+        if !from.contains(sender) { return false }
+    }
+    if !rule.condition.is_empty() {
+        let hay = ascii_lower("${m.subject} ${m.snippet} ${m.body}")
+        if !hay.contains(ascii_lower(rule.condition)) { return false }
+    }
+    true
+}
+
+pub fn rules_for_account(ws: Workspace, accountId: str) -> Vec<SenderRule> {
+    let out: Vec<SenderRule> = []
+    for rule in ws.rules {
+        if rule.accountId == accountId { out.push(rule.clone()) }
+    }
+    out.sort_by { (a: SenderRule, b: SenderRule) -> std.Ordering => a.order.cmp(b.order) }
+    out
+}
+
+pub fn sort_message(ws: Workspace, m: Message) -> Message {
+    let out = m.clone()
+    if m.manualCategory { return out }
+    let cls = local_classification(ws, m.clone())
+    out.category = cls.category.clone()
+    out.important = cls.important
+    let labels: Vec<str> = []
+    for existing in m.labels { labels.push(existing.clone()) }
+
+    for rule in rules_for_account(ws, m.accountId) {
+        if !rule_matches(rule.clone(), m.clone()) { continue }
+        if !rule.tab.is_empty() && valid_category(rule.tab.clone()) { out.category = rule.tab.clone() }
+        if !rule.label.is_empty() && !labels.contains(rule.label.clone()) { labels.push(rule.label.clone()) }
+    }
+
+    let auto: Vec<AutoLabel> = []
+    for labelRule in ws.autoLabels {
+        if labelRule.accountId == m.accountId && labelRule.enabled { auto.push(labelRule.clone()) }
+    }
+    auto.sort_by { (a: AutoLabel, b: AutoLabel) -> std.Ordering => a.order.cmp(b.order) }
+    for labelRule in auto {
+        if labelRule.query.is_empty() { continue }
+        if query_matches_message(ws, m.clone(), labelRule.query.clone()) {
+            if !labelRule.tab.is_empty() && valid_category(labelRule.tab.clone()) { out.category = labelRule.tab.clone() }
+            if !labelRule.label.is_empty() && !labels.contains(labelRule.label.clone()) { labels.push(labelRule.label.clone()) }
+        }
+    }
+    out.labels = labels
+    out
+}
+
+pub fn apply_sorting(mut ws: Workspace) -> u64 {
+    let changed: u64 = 0u64
+    for i in 0..ws.messages.len() {
+        let before = ws.messages[i].clone()
+        let after = sort_message(ws, before.clone())
+        if after.category != before.category || after.important != before.important || after.labels.len() != before.labels.len() {
+            changed += 1
+        }
+        ws.messages[i] = after
+    }
+    changed
+}
+
+pub fn preview_rule(ws: Workspace, accountId: str, sender: str, condition: str) -> Vec<Message> {
+    let rule = SenderRule { accountId: accountId.clone(), sender: sender.clone(), condition: condition.clone(), tab: "primary", enabled: true }
+    let out: Vec<Message> = []
+    for m in ws.messages {
+        if m.direction == "received" && m.mailbox == "inbox" && rule_matches(rule.clone(), m.clone()) {
+            out.push(m.clone())
+        }
+    }
+    out
+}
+
+pub fn save_rule(mut ws: Workspace, mut rule: SenderRule) -> SenderRule {
+    if rule.id.is_empty() { rule.id = ws.new_id("rule") }
+    if rule.order == 0u64 {
+        let max_order: u64 = 0u64
+        for r in ws.rules { if r.accountId == rule.accountId && r.order > max_order { max_order = r.order } }
+        rule.order = max_order + 1u64
+    }
+    let existing = ws.find_rule(rule.id.clone())
+    if existing is .Some(_) {
+        for i in 0..ws.rules.len() {
+            if ws.rules[i].id == rule.id { ws.rules[i] = rule.clone() }
+        }
+    } else {
+        ws.rules.push(rule.clone())
+    }
+    let saved = rule.clone()
+    if !rule.futureOnly {
+        for i in 0..ws.messages.len() {
+            let m = ws.messages[i].clone()
+            if !m.manualCategory && rule_matches(rule.clone(), m) {
+                ws.messages[i] = sort_message(ws.clone(), m)
+            }
+        }
+    }
+    saved
+}
+
+pub fn delete_rule(mut ws: Workspace, id: str) -> bool {
+    for i in 0..ws.rules.len() {
+        if ws.rules[i].id == id {
+            let _ = try { ws.rules.remove(i)? } catch { _ => ws.rules[i].clone() }
+            apply_sorting(mut ws)
+            return true
+        }
+    }
+    false
+}
+
+pub fn set_rule_enabled(mut ws: Workspace, id: str, enabled: bool) -> bool {
+    for i in 0..ws.rules.len() {
+        if ws.rules[i].id == id {
+            ws.rules[i].enabled = enabled
+            apply_sorting(mut ws)
+            return true
+        }
+    }
+    false
+}
+
+pub fn move_rule(mut ws: Workspace, id: str, up: bool) -> bool {
+    let account = match ws.find_rule(id.clone()) {
+        .Some(r) => r.accountId.clone()
+        .None => return false
+    }
+    let ordered: Vec<SenderRule> = rules_for_account(ws.clone(), account.clone())
+    let pos: u64 = 0u64
+    let found_at: Option<u64> = .None
+    for r in ordered {
+        if r.id == id { found_at = .Some(pos) }
+        pos += 1u64
+    }
+    let current = match found_at {
+        .Some(i) => i
+        .None => return false
+    }
+    let target: u64 = if up {
+        if current == 0u64 { return true }
+        current - 1u64
+    } else {
+        if current + 1u64 >= ordered.len() { return true }
+        current + 1u64
+    };
+    for i in 0..ordered.len() {
+        let r = ordered[i].clone()
+        let new_order = if i == current { target + 1u64 } else if i == target { current + 1u64 } else { i + 1u64 }
+        for j in 0..ws.rules.len() {
+            if ws.rules[j].id == r.id { ws.rules[j].order = new_order }
+        }
+    }
+    apply_sorting(mut ws)
+    true
+}
+
+pub fn preview_auto_label(ws: Workspace, accountId: str, query: str, limit: u64) -> Vec<Message> {
+    let matches: Vec<Message> = []
+    let candidates: Vec<Message> = []
+    for m in ws.messages {
+        if m.accountId == accountId && m.mailbox == "inbox" && !m.handled {
+            candidates.push(m.clone())
+        }
+    }
+    candidates.sort_by { (a: Message, b: Message) -> std.Ordering => b.date.cmp(a.date) }
+    let count: u64 = 0u64
+    for m in candidates {
+        if query_matches_message(ws.clone(), m.clone(), query.clone()) {
+            matches.push(m.clone())
+            count += 1u64
+            if count >= limit { break }
+        }
+    }
+    matches
+}
+
+pub fn save_auto_label(mut ws: Workspace, mut label: AutoLabel, applyNow: bool) -> AutoLabel {
+    if label.id.is_empty() { label.id = ws.new_id("label") }
+    if label.order == 0u64 {
+        let max_order: u64 = 0u64
+        for r in ws.autoLabels { if r.accountId == label.accountId && r.order > max_order { max_order = r.order } }
+        label.order = max_order + 1u64
+    }
+    let found = false
+    for i in 0..ws.autoLabels.len() {
+        if ws.autoLabels[i].id == label.id { ws.autoLabels[i] = label.clone(); found = true }
+    }
+    if !found { ws.autoLabels.push(label.clone()) }
+    if applyNow {
+        let matched = preview_auto_label(ws.clone(), label.accountId.clone(), label.query.clone(), 10u64)
+        let ids: Vec<str> = []
+        for m in matched {
+            if !label.label.is_empty() && !m.labels.contains(label.label.clone()) {
+                if ws.find_message_index(m.id.clone()) is .Some(i) {
+                    ws.messages[i].labels.push(label.label.clone())
+                    ids.push(m.id.clone())
+                }
+            }
+            if !label.tab.is_empty() && valid_category(label.tab.clone()) {
+                if ws.find_message_index(m.id.clone()) is .Some(i) {
+                    ws.messages[i].category = label.tab.clone()
+                    if !ids.contains(m.id.clone()) { ids.push(m.id.clone()) }
+                }
+            }
+        }
+        if !ids.is_empty() {
+            let run_id = ws.new_id("run")
+            ws.autoLabelRuns.push(AutoLabelRun { id: run_id, labelId: label.id.clone(), messageIds: ids, at: 0i64 })
+        }
+    }
+    apply_sorting(mut ws)
+    label.clone()
+}
+
+pub fn delete_auto_label(mut ws: Workspace, id: str) -> bool {
+    for i in 0..ws.autoLabels.len() {
+        if ws.autoLabels[i].id == id {
+            let _ = try { ws.autoLabels.remove(i)? } catch { _ => ws.autoLabels[i].clone() }
+            apply_sorting(mut ws)
+            return true
+        }
+    }
+    false
+}
+
+pub fn undo_auto_label_run(mut ws: Workspace, runId: str, label: str) -> u64 {
+    let removed: u64 = 0u64
+    for i in 0..ws.autoLabelRuns.len() {
+        if ws.autoLabelRuns[i].id == runId {
+            let ids = ws.autoLabelRuns[i].messageIds.clone()
+            for id in ids {
+                if ws.find_message_index(id.clone()) is .Some(idx) {
+                    let labels = ws.messages[idx].labels.clone()
+                    if labels.contains(label.clone()) {
+                        let kept: Vec<str> = []
+                        for l in labels { if l != label { kept.push(l.clone()) } }
+                        ws.messages[idx].labels = kept
+                        removed += 1u64
+                    }
+                }
+            }
+            let _ = try { ws.autoLabelRuns.remove(i)? } catch { _ => AutoLabelRun {} }
+            break
+        }
+    }
+    removed
+}
+
+pub fn autopilot_eligible(ws: Workspace, m: Message, firstImport: bool) -> bool {
+    if !ws.settings.autopilotEnabled || firstImport { return false }
+    if m.direction != "received" || m.read || m.pinned || m.important || m.mailbox != "inbox" || m.handled { return false }
+    if is_correspondent(ws, m.clone()) { return false }
+    let cls = local_classification(ws, m.clone())
+    if cls.category == "primary" || cls.relevance > 1u8 { return false }
+    for rule in ws.rules {
+        if rule.enabled && rule_matches(rule, m.clone()) { return false }
+    }
+    ws.settings.autopilotCategories.contains(cls.category)
+}
+
+pub fn run_autopilot(mut ws: Workspace, firstImport: bool) -> u64 {
+    let handled: u64 = 0u64
+    for i in 0..ws.messages.len() {
+        let m = ws.messages[i].clone()
+        if autopilot_eligible(ws.clone(), m.clone(), firstImport) {
+            ws.messages[i].handled = true
+            ws.messages[i].handledBy = "autopilot"
+            ws.messages[i].handledReason = "Low-value ${m.category}"
+            handled += 1u64
+        }
+    }
+    handled
+}

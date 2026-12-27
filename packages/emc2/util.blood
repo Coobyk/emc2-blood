@@ -1,0 +1,98 @@
+namespace emc2
+
+pub fn ascii_lower(s: str) -> str {
+    let out = s.clone()
+    for i in 0..26u8 {
+        out = out.replace_ascii_byte(65u8 + i, 97u8 + i)
+    }
+    out.clone()
+}
+
+pub fn ascii_upper(s: str) -> str {
+    let out = s.clone()
+    for i in 0..26u8 {
+        out = out.replace_ascii_byte(97u8 + i, 65u8 + i)
+    }
+    out.clone()
+}
+
+pub fn fold_contains(haystack: str, needle: str) -> bool {
+    if needle.is_empty() { return true }
+    ascii_lower(haystack).contains(ascii_lower(needle))
+}
+
+pub fn fold_equals(a: str, b: str) -> bool {
+    ascii_lower(a) == ascii_lower(b)
+}
+
+pub fn now_ms() -> i64 needs { std.sys.Clock } {
+    std.sys.Clock.wall().ns / 1000000i64
+}
+
+pub fn today() -> str needs { std.sys.Clock } {
+    let t = std.time.utc(std.sys.Clock.wall())
+    std.time.format_date(t.date)
+}
+
+pub fn date_of_ms(ms: i64) -> str {
+    let t = std.time.utc(std.time.Timestamp { ns: ms * 1000000i64 })
+    std.time.format_date(t.date)
+}
+
+pub fn time_of_ms(ms: i64) -> str {
+    let t = std.time.utc(std.time.Timestamp { ns: ms * 1000000i64 })
+    std.time.format_time(t.time)
+}
+
+pub fn date_time_label(ms: i64) -> str {
+    let t = std.time.utc(std.time.Timestamp { ns: ms * 1000000i64 })
+    "${std.time.format_date(t.date)} ${std.time.format_time(t.time)}"
+}
+
+pub fn day_label(ms: i64) -> str {
+    let t = std.time.utc(std.time.Timestamp { ns: ms * 1000000i64 })
+    std.time.format_date(t.date)
+}
+
+pub fn truncate_text(s: str, n: u64) -> str {
+    if s.len() <= n { return s.clone() }
+    let cut = std.num.min(n, s.len())
+    let safe = s.floor_char_boundary(cut)
+    "${s[0..safe]}..."
+}
+
+pub fn parse_u64_or(s: str, fallback: u64) -> u64 {
+    let value = std.text.parse_u64(s.trim()) ?? fallback
+    value
+}
+
+pub fn epoch_ms_from_date(date: str) -> Option<i64> {
+    let parsed = std.time.parse_date(date.trim()) catch { std.Malformed => return .None }
+    .Some(std.time.days_from_civil(parsed) * 86400000i64)
+}
+
+pub fn ms_to_minutes(ms: i64) -> i64 {
+    ms / 60000i64
+}
+
+pub fn csv_escape(s: str) -> str {
+    if s.contains(",") || s.contains("\"") || s.contains("\n") {
+        return "\"${s.replace("\"", "\"\"")}\""
+    }
+    s.clone()
+}
+
+pub fn json_escape(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == 34u8 { out.push_str("\\\"") }
+        else if b == 92u8 { out.push_str("\\\\") }
+        else if b == 10u8 { out.push_str("\\n") }
+        else if b == 13u8 { out.push_str("\\r") }
+        else if b == 9u8 { out.push_str("\\t") }
+        else if b < 32u8 { out.push_byte(32u8) }
+        else { out.push_byte(b) }
+    }
+    out.to_str() catch { _ => "" }
+}

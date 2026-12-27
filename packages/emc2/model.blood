@@ -1,0 +1,399 @@
+namespace emc2
+
+pub const CATEGORIES: [str; 6] = ["primary", "social", "promotions", "newsletters", "transactions", "updates"]
+
+pub fn category_label(category: str) -> str {
+    match category {
+        "primary" => "Primary"
+        "social" => "Social"
+        "promotions" => "Promotions"
+        "newsletters" => "Newsletters"
+        "transactions" => "Transactions"
+        "updates" => "Updates"
+        _ => "Primary"
+    }
+}
+
+pub fn valid_category(category: str) -> bool {
+    for c in CATEGORIES { if c == category { return true } }
+    false
+}
+
+@derive(std.Json, Eq)
+pub struct Account {
+    pub id: str = ""
+    pub name: str = ""
+    pub address: str = ""
+    pub provider: str = "imap"
+    pub color: u8 = 0u8
+    pub unified: bool = true
+}
+
+@derive(std.Json, Eq)
+pub struct Attachment {
+    pub id: str = ""
+    pub filename: str = ""
+    pub mime: str = ""
+    pub size: u64 = 0u64
+}
+
+@derive(std.Json, Eq)
+pub struct Unsubscribe {
+    pub kind: str = "http"
+    pub target: str = ""
+}
+
+@derive(std.Json, Eq)
+pub struct Message {
+    pub id: str = ""
+    pub accountId: str = ""
+    pub threadId: str = ""
+    pub direction: str = "received"
+    pub mailbox: str = "inbox"
+    pub fromName: str = ""
+    pub fromEmail: str = ""
+    pub to: str = ""
+    pub cc: str = ""
+    pub subject: str = ""
+    pub snippet: str = ""
+    pub body: str = ""
+    pub date: i64 = 0i64
+    pub category: str = "primary"
+    pub read: bool = false
+    pub important: bool = false
+    pub pinned: bool = false
+    pub handled: bool = false
+    pub handledBy: str = ""
+    pub handledReason: str = ""
+    pub snoozedUntil: Option<i64> = .None
+    pub labels: Vec<str> = []
+    pub attachments: Vec<Attachment> = []
+    pub unsubscribe: Option<Unsubscribe> = .None
+    pub messageId: str = ""
+    pub manualCategory: bool = false
+}
+
+@derive(std.Json, Eq)
+pub struct Draft {
+    pub id: str = ""
+    pub accountId: str = ""
+    pub to: str = ""
+    pub cc: str = ""
+    pub bcc: str = ""
+    pub subject: str = ""
+    pub body: str = ""
+    pub inReplyTo: str = ""
+    pub attachments: Vec<Attachment> = []
+    pub updatedAt: i64 = 0i64
+}
+
+@derive(std.Json, Eq)
+pub struct SenderRule {
+    pub id: str = ""
+    pub accountId: str = ""
+    pub sender: str = ""
+    pub condition: str = ""
+    pub tab: str = ""
+    pub label: str = ""
+    pub enabled: bool = true
+    pub futureOnly: bool = true
+    pub order: u64 = 0u64
+}
+
+@derive(std.Json, Eq)
+pub struct AutoLabel {
+    pub id: str = ""
+    pub accountId: str = ""
+    pub name: str = ""
+    pub query: str = ""
+    pub label: str = ""
+    pub tab: str = ""
+    pub enabled: bool = true
+    pub order: u64 = 0u64
+}
+
+@derive(std.Json, Eq)
+pub struct AutoLabelRun {
+    pub id: str = ""
+    pub labelId: str = ""
+    pub messageIds: Vec<str> = []
+    pub at: i64 = 0i64
+}
+
+@derive(std.Json, Eq)
+pub struct SavedView {
+    pub id: str = ""
+    pub name: str = ""
+    pub query: str = ""
+    pub accountId: str = ""
+    pub mailbox: str = "all"
+    pub tab: str = "all"
+    pub pinned: bool = false
+    pub sort: str = "newest"
+}
+
+@derive(std.Json, Eq)
+pub struct Contact {
+    pub id: str = ""
+    pub accountId: str = ""
+    pub name: str = ""
+    pub email: str = ""
+    pub updatedAt: i64 = 0i64
+}
+
+@derive(std.Json, Eq)
+pub struct Template {
+    pub id: str = ""
+    pub name: str = ""
+    pub body: str = ""
+}
+
+@derive(std.Json, Eq)
+pub struct Signature {
+    pub id: str = ""
+    pub accountId: str = ""
+    pub body: str = ""
+}
+
+@derive(std.Json, Eq)
+pub struct CalendarEvent {
+    pub id: str = ""
+    pub title: str = ""
+    pub date: str = ""
+    pub allDay: bool = true
+    pub startMin: u32 = 0u32
+    pub endMin: u32 = 0u32
+    pub notes: str = ""
+    pub followUp: str = ""
+    pub accountId: str = ""
+    pub sourceMessageId: str = ""
+}
+
+@derive(std.Json, Eq)
+pub struct Commitment {
+    pub id: str = ""
+    pub title: str = ""
+    pub state: str = "open"
+    pub accountId: str = ""
+    pub sourceMessageId: str = ""
+    pub reason: str = ""
+    pub createdAt: i64 = 0i64
+}
+
+@derive(std.Json, Eq)
+pub struct Project {
+    pub id: str = ""
+    pub name: str = ""
+    pub messageIds: Vec<str> = []
+    pub accounts: Vec<str> = []
+}
+
+@derive(std.Json, Eq)
+pub struct Decision {
+    pub id: str = ""
+    pub projectId: str = ""
+    pub text: str = ""
+    pub messageIds: Vec<str> = []
+    pub at: i64 = 0i64
+}
+
+@derive(std.Json, Eq)
+pub struct OutboxItem {
+    pub id: str = ""
+    pub accountId: str = ""
+    pub to: str = ""
+    pub cc: str = ""
+    pub bcc: str = ""
+    pub subject: str = ""
+    pub body: str = ""
+    pub attachments: Vec<Attachment> = []
+    pub sendAt: i64 = 0i64
+    pub queuedAt: i64 = 0i64
+    pub status: str = "pending"
+    pub draftId: str = ""
+    pub undoUntil: Option<i64> = .None
+    pub lastError: str = ""
+}
+
+@derive(std.Json, Eq)
+pub struct Proposal {
+    pub id: str = ""
+    pub kind: str = "draft"
+    pub accountId: str = ""
+    pub messageId: str = ""
+    pub to: str = ""
+    pub subject: str = ""
+    pub body: str = ""
+    pub reason: str = ""
+    pub status: str = "pending"
+    pub createdAt: i64 = 0i64
+}
+
+@derive(std.Json, Eq)
+pub struct Settings {
+    pub openingView: str = "today"
+    pub density: str = "comfortable"
+    pub appearance: str = "system"
+    pub designSystem: str = "minimal"
+    pub accent: str = "blue"
+    pub privacy: bool = false
+    pub undoDelay: u64 = 10u64
+    pub notifySound: bool = true
+    pub layout: str = "split"
+    pub doubleClickOpens: bool = true
+    pub closeHandled: bool = false
+    pub showImages: bool = true
+    pub mcpEnabled: bool = false
+    pub mcpToken: str = ""
+    pub mcpPort: u16 = 32145u16
+    pub weakenProtection: bool = true
+    pub openView: str = "today"
+    pub categoriesShowAll: bool = false
+    pub replyProvider: str = ""
+    pub replyModel: str = ""
+    pub autopilotEnabled: bool = false
+    pub autopilotCategories: Vec<str> = ["newsletters", "promotions"]
+}
+
+@derive(std.Json, Eq)
+pub struct TriageItem {
+    pub messageId: str = ""
+    pub reason: str = ""
+    pub at: i64 = 0i64
+}
+
+@derive(std.Json, Eq)
+pub struct Workspace {
+    pub version: u32 = 1u32
+    pub nextId: u64 = 1000u64
+    pub accounts: Vec<Account> = []
+    pub messages: Vec<Message> = []
+    pub drafts: Vec<Draft> = []
+    pub rules: Vec<SenderRule> = []
+    pub autoLabels: Vec<AutoLabel> = []
+    pub autoLabelRuns: Vec<AutoLabelRun> = []
+    pub savedViews: Vec<SavedView> = []
+    pub contacts: Vec<Contact> = []
+    pub templates: Vec<Template> = []
+    pub signatures: Vec<Signature> = []
+    pub events: Vec<CalendarEvent> = []
+    pub commitments: Vec<Commitment> = []
+    pub projects: Vec<Project> = []
+    pub decisions: Vec<Decision> = []
+    pub outbox: Vec<OutboxItem> = []
+    pub proposals: Vec<Proposal> = []
+    pub settings: Settings = Settings {}
+    pub privacyWords: Vec<str> = []
+    pub triage: Vec<TriageItem> = []
+    pub lastSync: i64 = 0i64
+    pub firstImportDone: bool = false
+    pub seedDone: bool = false
+    pub unreadArrivals: u64 = 0u64
+}
+
+pub fn Workspace.new_id(mut ws: Workspace, prefix: str) -> str {
+    let id = ws.nextId
+    ws.nextId += 1
+    "${prefix}_${id}"
+}
+
+pub fn Workspace.find_account(ws: Workspace, id: str) -> Option<Account> {
+    for account in ws.accounts {
+        if account.id == id { return .Some(account.clone()) }
+    }
+    .None
+}
+
+pub fn Workspace.account_name(ws: Workspace, id: str) -> str {
+    if ws.find_account(id) is .Some(account) {
+        if account.name.is_empty() { return account.address.clone() }
+        return account.name.clone()
+    }
+    ""
+}
+
+pub fn Workspace.find_message(ws: Workspace, id: str) -> Option<Message> {
+    for message in ws.messages {
+        if message.id == id { return .Some(message.clone()) }
+    }
+    .None
+}
+
+pub fn Workspace.find_message_index(ws: Workspace, id: str) -> Option<u64> {
+    for i in 0..ws.messages.len() {
+        if ws.messages[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+pub fn Workspace.find_draft(ws: Workspace, id: str) -> Option<Draft> {
+    for draft in ws.drafts {
+        if draft.id == id { return .Some(draft.clone()) }
+    }
+    .None
+}
+
+pub fn Workspace.find_rule(ws: Workspace, id: str) -> Option<SenderRule> {
+    for rule in ws.rules {
+        if rule.id == id { return .Some(rule.clone()) }
+    }
+    .None
+}
+
+pub fn Workspace.find_view(ws: Workspace, id: str) -> Option<SavedView> {
+    for view in ws.savedViews {
+        if view.id == id { return .Some(view.clone()) }
+    }
+    .None
+}
+
+pub fn Workspace.find_contact(ws: Workspace, id: str) -> Option<Contact> {
+    for contact in ws.contacts {
+        if contact.id == id { return .Some(contact.clone()) }
+    }
+    .None
+}
+
+pub fn Workspace.signature_for(ws: Workspace, accountId: str) -> str {
+    for sig in ws.signatures {
+        if sig.accountId == accountId { return sig.body.clone() }
+    }
+    ""
+}
+
+pub fn Workspace.unread_count(ws: Workspace, accountId: str) -> u64 {
+    let count: u64 = 0u64
+    for message in ws.messages {
+        if !message.read && message.mailbox == "inbox" && !message.handled && message.accountId == accountId {
+            count += 1
+        }
+    }
+    count
+}
+
+pub fn Workspace.inbox_unread_count(ws: Workspace) -> u64 {
+    let count: u64 = 0u64
+    for message in ws.messages {
+        if !message.read && message.mailbox == "inbox" && !message.handled { count += 1 }
+    }
+    count
+}
+
+pub fn Message.recipients(m: Message) -> str {
+    if m.cc.is_empty() { return m.to.clone() }
+    "${m.to}, ${m.cc}"
+}
+
+pub fn Message.is_snoozed_at(m: Message, now: i64) -> bool {
+    if m.snoozedUntil is .Some(until) { return until > now }
+    false
+}
+
+pub fn Message.is_inbox(m: Message, now: i64) -> bool {
+    m.mailbox == "inbox" && !m.handled && !m.is_snoozed_at(now)
+}
+
+pub fn Message.display_sender(m: Message) -> str {
+    if m.fromName.is_empty() { return m.fromEmail.clone() }
+    m.fromName.clone()
+}

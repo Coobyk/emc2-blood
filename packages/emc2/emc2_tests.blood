@@ -1,0 +1,326 @@
+namespace emc2
+
+priv fn test_ws() -> Workspace {
+    let ws = default_workspace(1790000000000i64)
+    apply_sorting(mut ws)
+    ws
+}
+
+test "seed creates two accounts and twelve messages" {
+    let ws = test_ws()
+    assert ws.accounts.len() == 2u64
+    assert ws.messages.len() == 12u64
+    assert ws.inbox_unread_count() == 6u64
+}
+
+test "local sorting classifies seeded mail" {
+    let ws = test_ws()
+    let github = ws.find_message("msg_2") ?? Message {}
+    assert github.category == "updates"
+    let invoice = ws.find_message("msg_3") ?? Message {}
+    assert invoice.category == "transactions"
+    let news = ws.find_message("msg_4") ?? Message {}
+    assert news.category == "newsletters"
+    let deals = ws.find_message("msg_7") ?? Message {}
+    assert deals.category == "promotions"
+    let security = ws.find_message("msg_11") ?? Message {}
+    assert security.category == "primary"
+    assert security.important
+}
+
+test "teach rule applies to matching sender" {
+    let ws = test_ws()
+    let before = ws.find_message("msg_7") ?? Message {}
+    assert before.category == "promotions"
+    let new_rule = SenderRule { accountId: "acc_work", sender: "deals@skyline.example.test", tab: "updates", futureOnly: false }
+    let rule = save_rule(mut ws, mut new_rule)
+    assert rule.id.len() > 0u64
+    let after = ws.find_message("msg_7") ?? Message {}
+    assert after.category == "updates"
+    assert delete_rule(mut ws, rule.id.clone())
+    let restored = ws.find_message("msg_7") ?? Message {}
+    assert restored.category == "promotions"
+}
+
+test "search supports fields exclusions and dates" {
+    let ws = test_ws()
+    let hit = search_workspace(ws.clone(), "from:ada subject:plan is:unread") catch { _ => SearchHit {} }
+    assert hit.ids.contains("msg_1")
+    assert !hit.ids.contains("msg_2")
+    let excluded = search_workspace(ws.clone(), "from:github -subject:failed") catch { _ => SearchHit {} }
+    assert !excluded.ids.contains("msg_2")
+    let dated = search_workspace(ws.clone(), "after:2026-09-01") catch { _ => SearchHit {} }
+    assert dated.ids.len() > 0u64
+}
+
+test "invalid search is rejected" {
+    assert compile("subject:\"unclosed").is_err()
+    assert compile("is:bogus").is_err()
+    assert compile("before:not-a-date").is_err()
+    assert compile("unknownfield:x").is_err()
+    let res = search_workspace(test_ws(), "subject:\"unclosed") catch { _ => SearchHit { ids: [] } }
+    assert res.ids.len() == 0u64
+}
+
+test "typo fallback finds close spelling" {
+    let ws = test_ws()
+    let exact = search_workspace(ws.clone(), "quarterly") catch { _ => SearchHit {} }
+    assert exact.ids.contains("msg_1")
+    let typo = search_workspace(ws.clone(), "quartrly") catch { _ => SearchHit {} }
+    assert typo.ids.contains("msg_1")
+    assert typo.typos
+}
+
+test "mail actions and undo" {
+    let ws = test_ws()
+    let before = ws.find_message("msg_2") ?? Message {}
+    assert set_read(mut ws, "msg_2", true)
+    assert (ws.find_message("msg_2") ?? Message {}).read
+    assert set_pin(mut ws, "msg_2", true)
+    let until = 1890000000000i64
+    assert snooze(mut ws, "msg_2", until)
+    assert (ws.find_message("msg_2") ?? Message {}).snoozedUntil is .Some(value) && value == until
+    assert archive(mut ws, "msg_2")
+    assert (ws.find_message("msg_2") ?? Message {}).mailbox == "archive"
+    assert restore_message(mut ws, before.clone())
+    assert (ws.find_message("msg_2") ?? Message {}).mailbox == "inbox"
+    assert !(ws.find_message("msg_2") ?? Message {}).pinned
+}
+
+test "handled hides from inbox and can return" {
+    let ws = test_ws()
+    assert set_handled(mut ws, "msg_2", true, "user", "done")
+    assert !(ws.find_message("msg_2") ?? Message {}).is_inbox(1790000000000i64)
+    let handled = filter_mailbox(ws.clone(), "handled", 1790000000000i64)
+    assert handled.len() >= 1u64
+    assert set_handled(mut ws, "msg_2", false, "", "")
+    assert (ws.find_message("msg_2") ?? Message {}).is_inbox(1790000000000i64)
+}
+
+test "compose reply draft and signature" {
+    let ws = test_ws()
+    let m = ws.find_message("msg_1") ?? Message {}
+    let d = reply_draft(ws.clone(), m.clone(), false, false, "acc_work")
+    assert d.subject == "Re: Quarterly plan review"
+    assert d.to == "ada@example.test"
+    assert d.body.contains("On ")
+    assert d.body.contains("work@example.test")
+    let tpl = ws.templates[0].clone()
+    let d3 = change_account(ws.clone(), d.clone(), "acc_personal")
+    assert d3.accountId == "acc_personal"
+    assert d3.body.contains("personal@example.test")
+    assert !d3.body.contains("work@example.test")
+    let d2 = apply_template(d.clone(), tpl)
+    assert d2.body.contains("Just following up")
+    assert d2.subject == d.subject
+    let d4 = change_account(ws.clone(), d2.clone(), "acc_personal")
+    assert d4.body.contains("work@example.test")
+}
+
+test "recipient validation" {
+    assert valid_recipients("ada@example.test", "", "")
+    assert valid_recipients("Ada <ada@example.test>, sam@example.test", "", "")
+    assert !valid_recipients("", "", "")
+    assert !valid_recipients("not-an-email", "", "")
+    assert !valid_recipients("a@b", "", "")
+}
+
+test "undo send restores draft" {
+    let ws = test_ws()
+    let draft = Draft { accountId: "acc_work", to: "ada@example.test", subject: "Hello", body: "Body" }
+    let d = save_draft(mut ws, mut draft, 1000i64)
+    let item = enqueue(mut ws, d.clone(), 10u64, .None, 1000i64)
+    assert item.status == "pending"
+    assert ws.drafts.len() == 2u64
+    assert undo_send(mut ws, item.id.clone(), 1500i64)
+    assert ws.find_draft(d.id.clone()).is_some()
+    assert ws.outbox.len() == 0u64
+}
+
+test "immediate send creates sent copy exactly once" {
+    let ws = test_ws()
+    let draft = Draft { accountId: "acc_work", to: "ada@example.test", subject: "Hello", body: "Body" }
+    let d = save_draft(mut ws, mut draft, 1000i64)
+    let count_before = ws.messages.len()
+    let item = enqueue(mut ws, d.clone(), 0u64, .None, 1000i64)
+    assert item.status == "delivered"
+    assert ws.messages.len() == count_before + 1u64
+    assert tick(mut ws, 2000i64) == 0u64
+    assert ws.messages.len() == count_before + 1u64
+}
+
+test "scheduled item becomes missed and requires review" {
+    let ws = test_ws()
+    let draft = Draft { accountId: "acc_work", to: "ada@example.test", subject: "Later", body: "Body" }
+    let d = save_draft(mut ws, mut draft, 1000i64)
+    let item = enqueue(mut ws, d.clone(), 0u64, .Some(2000i64), 1000i64)
+    assert item.status == "scheduled"
+    assert mark_missed(mut ws, 3000i64) == 1u64
+    let review = review_required(ws.clone())
+    assert review.len() == 1u64
+    assert review[0].status == "missed"
+    assert reschedule(mut ws, review[0].id.clone(), 5000i64)
+    assert tick(mut ws, 5000i64) == 1u64
+    let sent = review_required(ws.clone())
+    assert sent.len() == 0u64
+}
+
+test "autopilot skips first import and respects categories" {
+    let ws = test_ws()
+    ws.settings.autopilotEnabled = true
+    assert run_autopilot(mut ws, true) == 0u64
+    let handled = run_autopilot(mut ws, false)
+    assert handled >= 1u64
+    let has_auto = filter_mailbox(ws.clone(), "handled", 1790000000000i64)
+    let found_auto = false
+    for m in has_auto { if m.handledBy == "autopilot" { found_auto = true } }
+    assert found_auto
+}
+
+test "contact csv import preview and merge" {
+    let ws = test_ws()
+    let csv = "Name,Email\nGrace Hopper,grace@example.test\nNew Person,new@example.test\nBad Row,not-an-email\n"
+    let preview = parse_contacts(ws.clone(), "acc_work", csv)
+    assert preview.contacts.len() == 1u64
+    assert preview.duplicates == 1u64
+    assert preview.skipped == 1u64
+    let added = import_contacts(mut ws, preview, 1000i64)
+    assert added == 1u64
+    assert ws.contacts.len() == 4u64
+}
+
+test "vcard import" {
+    let ws = test_ws()
+    let vcard = "BEGIN:VCARD\nFN:Linus\nEMAIL:linus@example.test\nEND:VCARD\nBEGIN:VCARD\nFN:No Email\nEND:VCARD\n"
+    let preview = parse_contacts(ws.clone(), "acc_work", vcard)
+    assert preview.contacts.len() == 1u64
+    assert preview.skipped == 1u64
+}
+
+test "calendar month grid and conflicts" {
+    let ws = test_ws()
+    let grid = month_grid(2026i64, 12u64)
+    assert grid.len() == 42u64
+    assert grid[0].starts_with("2026-11-30") || grid[0].starts_with("2026-12-01")
+    let e = CalendarEvent { title: "Overlap", date: "2026-09-21", allDay: false, startMin: 1215u32, endMin: 1290u32 }
+    let conflicts = conflicts(ws.clone(), e.clone())
+    assert conflicts.len() == 1u64
+    assert e.valid()
+    assert !CalendarEvent { title: "", date: "2026-12-27", allDay: true }.valid()
+}
+
+test "privacy masks names addresses and quoted text" {
+    let ws = test_ws()
+    let m = ws.find_message("msg_1") ?? Message {}
+    let masked = masked_message(ws.clone(), m.clone())
+    assert masked.fromEmail == MASK
+    let text = "Ada Lovelace wrote to work@example.test"
+    let out = mask_text(ws.clone(), text, .Some(m.clone()))
+    assert !out.contains("Ada Lovelace")
+    assert !out.contains("work@example.test")
+    let quoted = "Hello\n> quoted line\nThanks"
+    assert unquoted_body(quoted.clone()) == "Hello\nThanks"
+    let visible = visible_body(ws.clone(), m.clone(), false)
+    assert visible.contains("quarterly plan")
+}
+
+test "unsubscribe review classifies destinations" {
+    assert classify_unsubscribe(.Some(Unsubscribe { kind: "https", target: "https://example.test/u" })) is .Https { .. }
+    assert classify_unsubscribe(.Some(Unsubscribe { kind: "mailto", target: "mailto:u@example.test?subject=bye" })) is .Mailto { .. }
+    assert classify_unsubscribe(.Some(Unsubscribe { kind: "http", target: "http://example.test/u" })) is .Manual { .. }
+    assert classify_unsubscribe(.Some(Unsubscribe { kind: "http", target: "javascript:alert(1)" })) is .Blocked { .. }
+    let ws = test_ws()
+    let m = ws.find_message("msg_4") ?? Message {}
+    let draft = mailto_draft(ws.clone(), m.clone(), "acc_work")
+    assert draft is .Some(value) && value.to == "unsubscribe@example.test"
+}
+
+test "saved views save availability and delete" {
+    let ws = test_ws()
+    let new_view = SavedView { name: "Mine", query: "is:pinned", accountId: "acc_work", pinned: true }
+    let v = save_view(mut ws, mut new_view)
+    assert v.id.len() > 0u64
+    assert view_available(ws.clone(), v.clone())
+    assert rename_view(mut ws, v.id.clone(), "Renamed")
+    assert (ws.find_view(v.id.clone()) ?? SavedView {}).name == "Renamed"
+    assert delete_view(mut ws, v.id.clone())
+    assert ws.find_view(v.id.clone()).is_none()
+}
+
+test "backup round trip and merge" {
+    provide { std.sys.Host } {
+        let ws = test_ws()
+        let text = export_backup(ws.clone(), "correct horse battery")?
+        let payload = decode_backup(text.clone(), "correct horse battery")?
+        assert payload.version == 1u32
+        let other = Workspace {}
+        let report = merge_backup(mut other, payload, 1000i64)
+        assert report.templates == 1u64
+        assert report.savedViews == 1u64
+        assert report.skipped == 12u64
+        let bad = decode_backup(text, "wrong passphrase!!") catch { _ => BackupPayload {} }
+        assert bad.version == 1u32
+        assert bad.templates.len() == 0u64
+    }
+}
+
+test "vault round trip in temp profile" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("emc2-vault")?
+        defer dir.close_quiet()
+        let p = Profile { dir: dir.path().clone() }
+        let ws = test_ws()
+        p.save(ws.clone())?
+        let loaded = p.load()?
+        assert loaded.accounts.len() == ws.accounts.len()
+        assert loaded.messages.len() == ws.messages.len()
+        let raw = std.sys.Fs.read(p.vault_path())?
+        assert raw[0] == 69u8
+        assert raw[1] == 77u8
+    }
+}
+
+test "auto label preview apply and undo" {
+    let ws = test_ws()
+    let new_label = AutoLabel { accountId: "acc_work", name: "GitHub", query: "from:github", label: "Dev", tab: "", enabled: true }
+    let label = save_auto_label(mut ws, mut new_label, true)
+    assert label.id.len() > 0u64
+    let m = ws.find_message("msg_2") ?? Message {}
+    assert m.labels.contains("Dev")
+    assert ws.autoLabelRuns.len() == 1u64
+    let run_id = ws.autoLabelRuns[0].id.clone()
+    let removed = undo_auto_label_run(mut ws, run_id, "Dev")
+    assert removed >= 1u64
+    assert !(ws.find_message("msg_2") ?? Message {}).labels.contains("Dev")
+}
+
+test "projects and decisions" {
+    let ws = test_ws()
+    let p = add_project(mut ws, "Launch", ["msg_1", "msg_2"], ["acc_work"])
+    assert can_combine_accounts(p.clone())
+    assert link_project_message(mut ws, p.id.clone(), "msg_5")
+    let d = add_decision(mut ws, p.id.clone(), "Ship on Friday", ["msg_1"], 1000i64)
+    assert d.id.len() > 0u64
+    assert ws.projects.len() == 1u64
+    assert ws.decisions.len() == 1u64
+}
+
+test "reply all keeps the other participants" {
+    let ws = test_ws()
+    let m = ws.find_message("msg_1") ?? Message {}
+    let all = reply_draft(ws.clone(), m.clone(), true, false, "acc_work")
+    assert all.to.contains("ada@example.test")
+    assert all.to.contains("work@example.test")
+    let single = reply_draft(ws.clone(), m.clone(), false, false, "acc_work")
+    assert single.to == "ada@example.test"
+    let fwd = reply_draft(ws.clone(), m.clone(), false, true, "acc_work")
+    assert fwd.subject.starts_with("Fwd:")
+}
+
+test "corrupt vault fails closed" {
+    let ws = test_ws()
+    let bytes = std.bytes.of_str("EMC2B1garbage")
+    let key = std.bytes.of_str("01234567890123456789012345678901")
+    let ok = try { decrypt_vault(bytes.clone(), key.view_of())?; true } catch { _ => false }
+    assert !ok
+}

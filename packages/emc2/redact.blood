@@ -1,0 +1,96 @@
+namespace emc2
+
+pub const MASK: str = "••••••••"
+
+pub fn replace_fold(haystack: str, needle: str, replacement: str) -> str {
+    if needle.is_empty() { return haystack.clone() }
+    let lower_hay = ascii_lower(haystack.clone())
+    let lower_needle = ascii_lower(needle.clone())
+    let out = ""
+    let pos: u64 = 0u64
+    while pos < haystack.len() {
+        let found = lower_hay.find_from(lower_needle.clone(), pos) catch { _ => break }
+        if found >= haystack.len() { break }
+        out.push(haystack[pos..found])
+        out.push(replacement.clone())
+        pos = found + lower_needle.len()
+    }
+    if pos < haystack.len() { out.push(haystack[pos..haystack.len()]) }
+    out
+}
+
+pub fn privacy_terms(ws: Workspace, m: Option<Message>) -> Vec<str> {
+    let terms: Vec<str> = []
+    for w in ws.privacyWords {
+        if !w.trim().is_empty() { terms.push(w.trim().clone()) }
+    }
+    for a in ws.accounts {
+        if !a.address.is_empty() { terms.push(a.address.clone()) }
+        let local = if a.address.contains("@") { a.address.split("@")[0].clone() } else { "" }
+        if local.len() >= 3u64 && !terms.contains(local.clone()) { terms.push(local) }
+    }
+    if m is .Some(msg) {
+        if !msg.fromName.trim().is_empty() { terms.push(msg.fromName.trim().clone()) }
+        if !msg.fromEmail.is_empty() { terms.push(msg.fromEmail.clone()) }
+        for part in "${msg.to} ${msg.cc}".split(",") {
+            let name = display_recipient(part.clone())
+            if name.len() >= 2u64 && !name.contains("@") && !terms.contains(name.clone()) { terms.push(name) }
+            let addr = extract_address(part.clone())
+            if !addr.is_empty() && !terms.contains(addr.clone()) { terms.push(addr) }
+        }
+    }
+    terms
+}
+
+pub fn mask_text(ws: Workspace, text: str, m: Option<Message>) -> str {
+    let out = text.clone()
+    for term in privacy_terms(ws, m) {
+        let trimmed = term.trim()
+        if trimmed.is_empty() { continue }
+        out = replace_fold(out, trimmed, MASK)
+    }
+    out
+}
+
+pub fn masked_message(ws: Workspace, m: Message) -> Message {
+    let out = m.clone()
+    let some: Option<Message> = Option.Some(m.clone())
+    out.fromName = if out.fromName.is_empty() { MASK } else { mask_text(ws.clone(), out.fromName.clone(), some.clone()) }
+    out.fromEmail = if out.fromEmail.is_empty() { "" } else { MASK }
+    out.to = mask_text(ws.clone(), out.to.clone(), some.clone())
+    out.cc = mask_text(ws.clone(), out.cc.clone(), some.clone())
+    out.subject = mask_text(ws.clone(), out.subject.clone(), some.clone())
+    out.snippet = mask_text(ws.clone(), out.snippet.clone(), some.clone())
+    out.body = mask_text(ws.clone(), out.body.clone(), some)
+    out
+}
+
+pub fn unquoted_body(body: str) -> str {
+    let out = ""
+    for line in body.lines() {
+        let t = line.trim()
+        if t.starts_with(">") { continue }
+        out.push(line.clone())
+        out.push("\n")
+    }
+    out.trim().clone()
+}
+
+pub fn visible_body(ws: Workspace, m: Message, privacy: bool) -> str {
+    if !privacy { return m.body.clone() }
+    mask_text(ws, unquoted_body(m.body.clone()), .Some(m.clone()))
+}
+
+pub fn blocked_link(ws: Workspace, m: Message, url: str) -> bool {
+    let terms = privacy_terms(ws, Option.Some(m.clone()))
+    let lower = ascii_lower(url)
+    for term in terms {
+        let l = ascii_lower(term.trim())
+        if l.len() >= 3u64 && lower.contains(l.clone()) { return true }
+    }
+    false
+}
+
+pub fn quote_for_compose(ws: Workspace, m: Message, privacy: bool, text: str) -> str {
+    if privacy { mask_text(ws, text, Option.Some(m.clone())) } else { text.clone() }
+}

@@ -1,0 +1,213 @@
+namespace emc2
+
+pub fn set_read(mut ws: Workspace, id: str, read: bool) -> bool {
+    if ws.find_message_index(id.clone()) is .Some(i) {
+        ws.messages[i].read = read
+        return true
+    }
+    false
+}
+
+pub fn toggle_read(mut ws: Workspace, id: str) -> bool {
+    if ws.find_message_index(id.clone()) is .Some(i) {
+        ws.messages[i].read = !ws.messages[i].read
+        return true
+    }
+    false
+}
+
+pub fn set_pin(mut ws: Workspace, id: str, pinned: bool) -> bool {
+    if ws.find_message_index(id.clone()) is .Some(i) {
+        ws.messages[i].pinned = pinned
+        return true
+    }
+    false
+}
+
+pub fn toggle_pin(mut ws: Workspace, id: str) -> bool {
+    if ws.find_message_index(id.clone()) is .Some(i) {
+        ws.messages[i].pinned = !ws.messages[i].pinned
+        return true
+    }
+    false
+}
+
+pub fn snooze(mut ws: Workspace, id: str, until: i64) -> bool {
+    if ws.find_message_index(id.clone()) is .Some(i) {
+        ws.messages[i].snoozedUntil = .Some(until)
+        return true
+    }
+    false
+}
+
+pub fn unsnooze(mut ws: Workspace, id: str) -> bool {
+    if ws.find_message_index(id.clone()) is .Some(i) {
+        ws.messages[i].snoozedUntil = .None
+        return true
+    }
+    false
+}
+
+pub fn release_snoozes(mut ws: Workspace, now: i64) -> u64 {
+    let released: u64 = 0u64
+    for i in 0..ws.messages.len() {
+        if ws.messages[i].snoozedUntil is .Some(until) {
+            if until <= now {
+                ws.messages[i].snoozedUntil = .None
+                released += 1u64
+            }
+        }
+    }
+    released
+}
+
+pub fn set_mailbox(mut ws: Workspace, id: str, mailbox: str) -> bool {
+    if ws.find_message_index(id.clone()) is .Some(i) {
+        ws.messages[i].mailbox = mailbox.clone()
+        return true
+    }
+    false
+}
+
+pub fn archive(mut ws: Workspace, id: str) -> bool {
+    set_mailbox(mut ws, id, "archive")
+}
+
+pub fn unarchive(mut ws: Workspace, id: str) -> bool {
+    set_mailbox(mut ws, id, "inbox")
+}
+
+pub fn set_handled(mut ws: Workspace, id: str, handled: bool, by: str, reason: str) -> bool {
+    if ws.find_message_index(id.clone()) is .Some(i) {
+        ws.messages[i].handled = handled
+        if handled {
+            ws.messages[i].handledBy = by.clone()
+            ws.messages[i].handledReason = reason.clone()
+        } else {
+            ws.messages[i].handledBy = ""
+            ws.messages[i].handledReason = ""
+        }
+        return true
+    }
+    false
+}
+
+pub fn move_category(mut ws: Workspace, id: str, tab: str, teach: bool) -> bool {
+    if !valid_category(tab.clone()) { return false }
+    let sender = ""
+    let account = ""
+    if ws.find_message_index(id.clone()) is .Some(i) {
+        ws.messages[i].category = tab.clone()
+        ws.messages[i].manualCategory = true
+        sender = ws.messages[i].fromEmail.clone()
+        account = ws.messages[i].accountId.clone()
+    } else {
+        return false
+    }
+    if teach && !sender.is_empty() {
+        let existing: Option<SenderRule> = .None
+        for rule in ws.rules {
+            if rule.accountId == account && fold_equals(rule.sender.clone(), sender.clone()) && rule.condition.is_empty() {
+                existing = .Some(rule.clone())
+            }
+        }
+        if existing is .Some(rule) {
+            let updated = rule
+            updated.tab = tab.clone()
+            updated.enabled = true
+            let _ = save_rule(mut ws, mut updated)
+        } else {
+            let new_rule = SenderRule { accountId: account.clone(), sender: sender.clone(), tab: tab.clone(), futureOnly: true }
+            let _ = save_rule(mut ws, mut new_rule)
+        }
+    }
+    true
+}
+
+pub fn reset_category(mut ws: Workspace, id: str) -> bool {
+    if ws.find_message_index(id.clone()) is .Some(i) {
+        ws.messages[i].manualCategory = false
+        let m = ws.messages[i].clone()
+        ws.messages[i] = sort_message(ws.clone(), m)
+        return true
+    }
+    false
+}
+
+pub fn add_label(mut ws: Workspace, id: str, label: str) -> bool {
+    if ws.find_message_index(id.clone()) is .Some(i) {
+        if !ws.messages[i].labels.contains(label.clone()) {
+            ws.messages[i].labels.push(label.clone())
+        }
+        return true
+    }
+    false
+}
+
+pub fn remove_label(mut ws: Workspace, id: str, label: str) -> bool {
+    if ws.find_message_index(id.clone()) is .Some(i) {
+        let kept: Vec<str> = []
+        for l in ws.messages[i].labels.clone() {
+            if l != label { kept.push(l.clone()) }
+        }
+        ws.messages[i].labels = kept
+        return true
+    }
+    false
+}
+
+pub fn restore_message(mut ws: Workspace, before: Message) -> bool {
+    if ws.find_message_index(before.id.clone()) is .Some(i) {
+        ws.messages[i] = before.clone()
+        return true
+    }
+    false
+}
+
+pub fn remove_message(mut ws: Workspace, id: str) -> bool {
+    if ws.find_message_index(id.clone()) is .Some(i) {
+        let _ = try { ws.messages.remove(i)? } catch { _ => before_removed() }
+        return true
+    }
+    false
+}
+
+priv fn before_removed() -> Message { Message {} }
+
+pub fn snooze_presets(now: i64) -> Vec<(str, i64)> {
+    let day = 86400000i64
+    let hour = 3600000i64
+    [
+        ("Later today", now + 3i64 * hour),
+        ("Tomorrow", now + day),
+        ("Next week", now + 7i64 * day),
+        ("In a month", now + 30i64 * day)
+    ]
+}
+
+pub fn reply_quoted(m: Message, now: i64) -> str {
+    let when = date_time_label(m.date)
+    "\n\nOn ${when}, ${m.fromName} <${m.fromEmail}> wrote:\n> ${m.body.replace("\n", "\n> ")}"
+}
+
+pub fn forward_body(m: Message, now: i64) -> str {
+    let when = date_time_label(m.date)
+    "\n\n---------- Forwarded message ----------\nFrom: ${m.fromName} <${m.fromEmail}>\nDate: ${when}\nSubject: ${m.subject}\nTo: ${m.to}\n\n${m.body}"
+}
+
+pub fn sorted_inbox(ws: Workspace, now: i64) -> Vec<Message> {
+    let out: Vec<Message> = []
+    for m in ws.messages {
+        if m.is_inbox(now) { out.push(m.clone()) }
+    }
+    out.sort_by { (a: Message, b: Message) -> std.Ordering => b.date.cmp(a.date) }
+    out
+}
+
+pub fn released_count(ws: Workspace, now: i64) -> u64 {
+    let count: u64 = 0u64
+    for m in ws.messages {
+        if m.snoozedUntil is .Some(until) { if until <= now { count += 1u64 } }
+    }
+    count
+}

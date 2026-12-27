@@ -1,0 +1,563 @@
+namespace emc2cli
+
+struct ParsedArgs {
+    pub flags: Map<str, str> = Map.new()
+    pub positional: Vec<str> = []
+}
+
+priv fn split_args(args: Vec<str>) -> ParsedArgs {
+    let out = ParsedArgs {}
+    let bool_flags: Vec<str> = ["--json", "--unread", "--pinned", "--preview", "--teach", "--send", "--all-day", "--agenda", "--review", "--plain", "--redact"]
+    let i: u64 = 0u64
+    while i < args.len() {
+        let a = args[i].clone()
+        if a.starts_with("--") {
+            if bool_flags.contains(a.clone()) {
+                out.flags.insert(a.clone(), "1")
+                i += 1u64
+            } else if i + 1u64 < args.len() && !args[i + 1u64].starts_with("--") {
+                out.flags.insert(a.clone(), args[i + 1u64].clone())
+                i += 2u64
+            } else {
+                out.flags.insert(a.clone(), "1")
+                i += 1u64
+            }
+        } else {
+            out.positional.push(a.clone())
+            i += 1u64
+        }
+    }
+    out
+}
+
+priv fn flag(p: ParsedArgs, name: str) -> Option<str> {
+    let value = p.flags.lookup(name.clone())
+    value
+}
+
+priv fn has(p: ParsedArgs, name: str) -> bool {
+    p.flags.contains(name.clone())
+}
+
+priv fn out(text: str) needs { std.sys.Stdio } {
+    let _ = try { std.sys.Stdio.write_out("${text}\n")? } catch { _ => () }
+}
+
+priv fn err(text: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(text)
+}
+
+priv fn load(profile: Option<str>) -> emc2.Workspace needs { std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Env } fails { emc2.StoreError, std.sys.IoError } {
+    let p = emc2.Profile.resolve(profile)
+    p.load_or_seed()?
+}
+
+priv fn save(profile: Option<str>, ws: emc2.Workspace) needs { std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Env, std.sys.Stdio } fails { emc2.StoreError, std.sys.IoError } {
+    let p = emc2.Profile.resolve(profile)
+    p.save(ws)?
+}
+
+priv fn now() -> i64 needs { std.sys.Clock } { emc2.now_ms() }
+
+priv fn message_line(m: emc2.Message) -> str {
+    let mark = if m.read { " " } else { "*" }
+    let pin = if m.pinned { "P" } else { " " }
+    let imp = if m.important { "!" } else { " " }
+    "${m.id}  $mark$pin$imp  ${m.category}  ${emc2.date_time_label(m.date)}  ${m.fromName} <${m.fromEmail}>  ${m.subject}"
+}
+
+priv fn print_json(value: str) needs { std.sys.Stdio } {
+    let _ = try { std.sys.Stdio.write_out("${value}\n")? } catch { _ => () }
+}
+
+priv fn apply_list_filters(ws: emc2.Workspace, p: ParsedArgs, nowMs: i64) -> Vec<emc2.Message> {
+    let view = flag(p.clone(), "--view") ?? "all"
+    let list = emc2.filter_mailbox(ws.clone(), view, nowMs)
+    if flag(p.clone(), "--account") is .Some(account) { list = emc2.filter_account(list, account) }
+    if flag(p.clone(), "--tab") is .Some(tab) { list = emc2.filter_tab(list, tab) }
+    if has(p.clone(), "--unread") { list = emc2.filter_unread(list, true) }
+    if has(p.clone(), "--pinned") { list = emc2.filter_pinned(list, true) }
+    emc2.sort_messages(list, "newest")
+}
+
+priv fn sub_list(ws: emc2.Workspace, p: ParsedArgs, nowMs: i64) needs { std.sys.Host } fails { std.sys.IoError } {
+    let list = apply_list_filters(ws.clone(), p.clone(), nowMs)
+    let offset = flag(p.clone(), "--offset") ?? "0"
+    let limit = flag(p.clone(), "--limit") ?? "50"
+    let off = emc2.parse_u64_or(offset, 0u64)
+    let lim = emc2.parse_u64_or(limit, 50u64)
+    let page = if off < list.len() { list.slice(off, std.num.min(off + lim, list.len())) } else { [] }
+    if has(p.clone(), "--json") {
+        return print_json(std.json.encode(page))
+    }
+    let count: u64 = 0u64
+    for m in page { out(message_line(m)); count += 1u64 }
+    out("${count} message(s)")
+}
+
+priv fn sub_search(ws: emc2.Workspace, p: ParsedArgs, nowMs: i64) needs { std.sys.Host } fails { emc2.SearchError, std.sys.IoError } {
+    if p.positional.len() == 0u64 { return err("usage: emc2 search QUERY") }
+    let query = p.positional[0].clone()
+    let syntax = flag(p.clone(), "--syntax") ?? "app"
+    let matched: Vec<emc2.Message> = []
+    let typos = false
+    if syntax == "plain" {
+        let needle = emc2.ascii_lower(query.clone())
+        for m in ws.messages {
+            let hay = emc2.ascii_lower("${m.fromName} ${m.fromEmail} ${m.to} ${m.cc} ${m.subject} ${m.snippet} ${m.body}")
+            if hay.contains(needle.clone()) { matched.push(m.clone()) }
+        }
+    } else {
+        let hits = emc2.search_workspace(ws.clone(), query.clone())?
+        typos = hits.typos
+        for m in ws.messages {
+            if hits.ids.contains(m.id.clone()) { matched.push(m.clone()) }
+        }
+    }
+    let view = flag(p.clone(), "--view") ?? "all"
+    let account = flag(p.clone(), "--account") ?? ""
+    let tab = flag(p.clone(), "--tab") ?? "all"
+    let unreadOnly = has(p.clone(), "--unread")
+    let pinnedOnly = has(p.clone(), "--pinned")
+    let filtered: Vec<emc2.Message> = []
+    for m in matched {
+        let keep = match view {
+            "inbox" => m.is_inbox(nowMs)
+            "sent" => m.mailbox == "sent" || m.direction == "sent"
+            "archive" => m.mailbox == "archive"
+            "snoozed" => m.snoozedUntil is .Some(until) && until > nowMs
+            "handled" => m.handled
+            _ => true
+        }
+        if !keep { continue }
+        if !account.is_empty() && m.accountId != account { continue }
+        if tab != "all" && !tab.is_empty() && m.category != tab { continue }
+        if unreadOnly && m.read { continue }
+        if pinnedOnly && !m.pinned { continue }
+        filtered.push(m.clone())
+    }
+    filtered = emc2.sort_messages(filtered, "newest")
+    let limit = emc2.parse_u64_or(flag(p.clone(), "--limit") ?? "50", 50u64)
+    let page = if limit < filtered.len() { filtered.slice(0u64, limit) } else { filtered }
+    if has(p.clone(), "--json") {
+        let payload = "{\"typos\":${typos},\"messages\":${std.json.encode(page)}}"
+        return print_json(payload)
+    }
+    for m in page { out(message_line(m)) }
+    if typos { out("Showing close spellings") }
+}
+
+priv fn find_message_or_fail(ws: emc2.Workspace, id: str) -> Option<emc2.Message> needs { std.sys.Host } fails { std.sys.IoError } {
+    if ws.find_message(id.clone()) is .Some(m) { return .Some(m) }
+    err("emc2: message not found: ${id}")
+    .None
+}
+
+priv fn sub_status(ws: emc2.Workspace, p: ParsedArgs) needs { std.sys.Host } fails { std.sys.IoError } {
+    let done: u64 = 0u64
+    for o in ws.outbox { if o.status == "delivered" { done += 1u64 } }
+    let pending: u64 = 0u64
+    for o in ws.outbox { if o.status != "delivered" { pending += 1u64 } }
+    if has(p.clone(), "--json") {
+        return print_json("{\"version\":\"0.5.1\",\"accounts\":${ws.accounts.len()},\"messages\":${ws.messages.len()},\"unread\":${ws.inbox_unread_count()},\"drafts\":${ws.drafts.len()},\"pendingOutbox\":${pending}}")
+    }
+    out("Emc2 Blood port 0.5.1")
+    out("Accounts: ${ws.accounts.len()}")
+    out("Messages: ${ws.messages.len()}, unread: ${ws.inbox_unread_count()}")
+    out("Drafts: ${ws.drafts.len()}, pending outbox: ${pending}")
+}
+
+priv fn sub_accounts(ws: emc2.Workspace, p: ParsedArgs) needs { std.sys.Host } fails { std.sys.IoError } {
+    if has(p.clone(), "--json") { return print_json(std.json.encode(ws.accounts)) }
+    for a in ws.accounts {
+        out("${a.id}  ${a.name}  <${a.address}>  unread=${ws.unread_count(a.id.clone())}")
+    }
+}
+
+priv fn sub_read(ws: emc2.Workspace, p: ParsedArgs, redact: bool) needs { std.sys.Host } fails { std.sys.IoError } {
+    if p.positional.len() == 0u64 { return err("usage: emc2 read ID [--json] [--redact]") }
+    let id = p.positional[0].clone()
+    let found = match find_message_or_fail(ws.clone(), id.clone())? { .Some(value) => value, .None => return () }
+    if redact {
+        let masked = emc2.masked_message(ws.clone(), found)
+        if has(p.clone(), "--json") { return print_json(std.json.encode(masked)) }
+        out("From: ${masked.fromName} <${masked.fromEmail}>")
+        out("To: ${masked.to}")
+        out("Subject: ${masked.subject}")
+        out("Date: ${emc2.date_time_label(masked.date)}")
+        out("")
+        out(masked.body)
+        return ()
+    }
+    if has(p.clone(), "--json") { return print_json(std.json.encode(found)) }
+    out("Id: ${found.id}")
+    out("From: ${found.fromName} <${found.fromEmail}>")
+    out("To: ${found.to}")
+    out("Subject: ${found.subject}")
+    out("Date: ${emc2.date_time_label(found.date)}")
+    out("Category: ${found.category}${if found.important { " (important)" } else { "" }}")
+    out("")
+    out(found.body)
+}
+
+priv fn sub_thread(ws: emc2.Workspace, p: ParsedArgs) needs { std.sys.Host } fails { std.sys.IoError } {
+    if p.positional.len() == 0u64 { return err("usage: emc2 thread ID") }
+    let m = match find_message_or_fail(ws.clone(), p.positional[0].clone())? { .Some(value) => value, .None => return () }
+    let thread = emc2.thread_messages(ws.clone(), m.threadId.clone())
+    if has(p.clone(), "--json") { return print_json(std.json.encode(thread)) }
+    for item in thread { out(message_line(item)) }
+}
+
+priv fn action_sub(mut ws: emc2.Workspace, p: ParsedArgs, profile: Option<str>, action: str) needs { std.sys.Host } fails { emc2.StoreError, std.sys.IoError } {
+    if p.positional.len() == 0u64 { return err("usage: emc2 ${action} ID") }
+    let id = p.positional[0].clone()
+    if ws.find_message(id.clone()) is .None { return err("emc2: message not found: ${id}") }
+    let ok = match action {
+        "archive" => emc2.archive(mut ws, id.clone())
+        "unarchive" => emc2.unarchive(mut ws, id.clone())
+        "mark-read" => emc2.set_read(mut ws, id.clone(), true)
+        "unread" => emc2.set_read(mut ws, id.clone(), false)
+        "pin" => emc2.set_pin(mut ws, id.clone(), true)
+        "unpin" => emc2.set_pin(mut ws, id.clone(), false)
+        "unsnooze" => emc2.unsnooze(mut ws, id.clone())
+        "handled" => emc2.set_handled(mut ws, id.clone(), true, "cli", "Marked handled from CLI")
+        "unhandle" => emc2.set_handled(mut ws, id.clone(), false, "", "")
+        "snooze" => {
+            if p.positional.len() < 2u64 { return err("usage: emc2 snooze ID MINUTES") }
+            let until = emc2.parse_u64_or(p.positional[1].clone(), 60u64).to_i64() * 60000i64 + now()
+            emc2.snooze(mut ws, id.clone(), until)
+        }
+        "move" => {
+            if p.positional.len() < 2u64 { return err("usage: emc2 move ID TAB") }
+            emc2.move_category(mut ws, id.clone(), p.positional[1].clone(), has(p.clone(), "--teach"))
+        }
+        _ => false
+    }
+    if !ok { return err("emc2: action failed for ${id}") }
+    save(profile, ws)?
+    out("ok")
+}
+
+priv fn sub_compose(mut ws: emc2.Workspace, p: ParsedArgs, profile: Option<str>) needs { std.sys.Host } fails { emc2.StoreError, std.sys.IoError } {
+    let to = flag(p.clone(), "--to") ?? ""
+    let cc = flag(p.clone(), "--cc") ?? ""
+    let bcc = flag(p.clone(), "--bcc") ?? ""
+    let subject = flag(p.clone(), "--subject") ?? ""
+    let body = flag(p.clone(), "--body") ?? ""
+    let account = flag(p.clone(), "--account") ?? {
+        if ws.accounts.len() > 0u64 { ws.accounts[0].id.clone() } else { "" }
+    }
+    if !emc2.valid_recipients(to.clone(), cc.clone(), bcc.clone()) { return err("emc2: invalid recipient") }
+    if subject.trim().is_empty() { return err("emc2: subject is required") }
+    if ws.find_account(account.clone()) is .None { return err("emc2: unknown account") }
+    let full_body = if body.is_empty() { ws.signature_for(account.clone()) } else { "${body}\n\n${ws.signature_for(account.clone())}" }
+    let draft = emc2.Draft { accountId: account, to, cc, bcc, subject, body: full_body, updatedAt: now() }
+    let saved = emc2.save_draft(mut ws, mut draft, now())
+    if has(p.clone(), "--send") {
+        let delay = emc2.parse_u64_or(flag(p.clone(), "--delay") ?? "0", 0u64)
+        let schedule: Option<i64> = if flag(p.clone(), "--schedule") is .Some(when) {
+            let ts = std.time.parse_rfc3339(when) catch { _ => return err("emc2: invalid --schedule timestamp") }
+            Option.Some(ts.ns / 1000000i64)
+        } else { Option.None }
+        let item = emc2.enqueue(mut ws, saved.clone(), delay, schedule, now())
+        save(profile, ws)?
+        out("queued ${item.id} status=${item.status}")
+        return ()
+    }
+    save(profile, ws)?
+    out("draft ${saved.id} saved")
+}
+
+priv fn sub_outbox(mut ws: emc2.Workspace, p: ParsedArgs, profile: Option<str>) needs { std.sys.Host } fails { emc2.StoreError, std.sys.IoError } {
+    if flag(p.clone(), "--submit") is .Some(id) {
+        if emc2.submit(mut ws, id.clone(), now()) { save(profile, ws)?; out("submitted ${id}") } else { err("emc2: cannot submit ${id}") }
+        return ()
+    }
+    if flag(p.clone(), "--cancel") is .Some(id) {
+        if emc2.cancel_pending(mut ws, id.clone(), now()) { save(profile, ws)?; out("cancelled ${id}") } else { err("emc2: cannot cancel ${id}") }
+        return ()
+    }
+    if flag(p.clone(), "--undo") is .Some(id) {
+        if emc2.undo_send(mut ws, id.clone(), now()) { save(profile, ws)?; out("undone ${id}") } else { err("emc2: undo window closed") }
+        return ()
+    }
+    emc2.tick(mut ws, now()) 
+    save(profile, ws)?
+    if has(p.clone(), "--json") { return print_json(std.json.encode(ws.outbox)) }
+    for item in ws.outbox {
+        let extra = if item.lastError.is_empty() { "" } else { "  ${item.lastError}" }
+        out("${item.id}  ${item.status}  to=${item.to}  subject=${item.subject}  sendAt=${item.sendAt}${extra}")
+    }
+}
+
+priv fn sub_contacts(mut ws: emc2.Workspace, p: ParsedArgs, profile: Option<str>) needs { std.sys.Host } fails { emc2.StoreError, std.sys.IoError, std.Malformed } {
+    if flag(p.clone(), "--import") is .Some(path) {
+        let text = std.sys.Fs.read_text(path.clone())?
+        let account = flag(p.clone(), "--account") ?? {
+            if ws.accounts.len() > 0u64 { ws.accounts[0].id.clone() } else { "" }
+        }
+        let preview = emc2.parse_contacts(ws.clone(), account.clone(), text)
+        out("preview: ${preview.contacts.len()} new, ${preview.duplicates} duplicate, ${preview.skipped} skipped")
+        if has(p.clone(), "--preview") {
+            for c in preview.contacts { out("  ${c.name} <${c.email}>") }
+            return ()
+        }
+        let added = emc2.import_contacts(mut ws, preview, now())
+        save(profile, ws)?
+        out("imported ${added} contact(s)")
+        return ()
+    }
+    if flag(p.clone(), "--add") is .Some(spec) {
+        let parts = spec.split(":")
+        if parts.len() < 2u64 { return err("emc2: usage: --add name:email") }
+        let account = flag(p.clone(), "--account") ?? ws.accounts[0].id.clone()
+        let contact = emc2.Contact { accountId: account, name: parts[0].trim().clone(), email: parts[1].trim().clone() }
+        if !emc2.valid_email(contact.email.clone()) { return err("emc2: invalid email") }
+        let saved = emc2.add_contact(mut ws, mut contact, now())
+        save(profile, ws)?
+        out("contact ${saved.id} saved")
+        return ()
+    }
+    if flag(p.clone(), "--delete") is .Some(id) {
+        if emc2.delete_contact(mut ws, id.clone()) { save(profile, ws)?; out("deleted") } else { err("emc2: contact not found") }
+        return ()
+    }
+    if has(p.clone(), "--json") { return print_json(std.json.encode(ws.contacts)) }
+    for c in ws.contacts { out("${c.id}  ${c.name} <${c.email}>  account=${c.accountId}") }
+}
+
+priv fn sub_today(mut ws: emc2.Workspace, p: ParsedArgs, profile: Option<str>) needs { std.sys.Host } fails { emc2.StoreError, std.sys.IoError } {
+    if flag(p.clone(), "--add") is .Some(title) {
+        let account = flag(p.clone(), "--account") ?? ws.accounts[0].id.clone()
+        let source = flag(p.clone(), "--source") ?? ""
+        let c = emc2.add_commitment(mut ws, title.clone(), account, source, flag(p.clone(), "--reason") ?? "Tracked", now())
+        save(profile, ws)?
+        out("commitment ${c.id} created")
+        return ()
+    }
+    if flag(p.clone(), "--done") is .Some(id) {
+        if emc2.complete_commitment(mut ws, id.clone()) { save(profile, ws)?; out("completed ${id}") } else { err("emc2: commitment not found") }
+        return ()
+    }
+    if flag(p.clone(), "--reopen") is .Some(id) {
+        if emc2.reopen_commitment(mut ws, id.clone()) { save(profile, ws)?; out("reopened ${id}") } else { err("emc2: commitment not found") }
+        return ()
+    }
+    if flag(p.clone(), "--waiting") is .Some(id) {
+        if emc2.set_commitment_state(mut ws, id.clone(), "waiting") { save(profile, ws)?; out("waiting ${id}") } else { err("emc2: commitment not found") }
+        return ()
+    }
+    if has(p.clone(), "--json") { return print_json(std.json.encode(ws.commitments)) }
+    for state in ["open", "waiting", "completed"] {
+        out("-- ${state} --")
+        for c in emc2.commitments_in(ws.clone(), state.clone()) {
+            out("${c.id}  ${c.title}  source=${c.sourceMessageId}  ${c.reason}")
+        }
+    }
+}
+
+priv fn parse_hhmm(text: str) -> u32 {
+    let parts = text.split(":")
+    if parts.len() < 2u64 { return 0u32 }
+    let h = emc2.parse_u64_or(parts[0].clone(), 0u64)
+    let m = emc2.parse_u64_or(parts[1].clone(), 0u64)
+    (h * 60u64 + m).to_u32()
+}
+
+priv fn sub_calendar(mut ws: emc2.Workspace, p: ParsedArgs, profile: Option<str>) needs { std.sys.Host } fails { emc2.StoreError, std.sys.IoError } {
+    if flag(p.clone(), "--add") is .Some(title) {
+        let date = flag(p.clone(), "--date") ?? emc2.today()
+        if !emc2.date_is_valid(date.clone()) { return err("emc2: invalid --date") }
+        let all_day = has(p.clone(), "--all-day") || flag(p.clone(), "--start") is .None
+        let start = if all_day { 0u32 } else { parse_hhmm(flag(p.clone(), "--start") ?? "09:00") }
+        let end = if all_day { 0u32 } else if flag(p.clone(), "--end") is .Some(e) { parse_hhmm(e) } else { start + 60u32 }
+        let e = emc2.CalendarEvent {
+            title: title.clone(), date: date.clone(), allDay: all_day, startMin: start, endMin: end,
+            notes: flag(p.clone(), "--notes") ?? "", accountId: flag(p.clone(), "--account") ?? ws.accounts[0].id.clone(),
+            sourceMessageId: flag(p.clone(), "--source") ?? ""
+        }
+        if !e.valid() { return err("emc2: invalid event") }
+        let ev = e.clone()
+        let saved = emc2.add_event(mut ws, mut ev, now())
+        save(profile, ws)?
+        out("event ${saved.id} saved")
+        return ()
+    }
+    if flag(p.clone(), "--delete") is .Some(id) {
+        if emc2.remove_event(mut ws, id.clone()) { save(profile, ws)?; out("deleted") } else { err("emc2: event not found") }
+        return ()
+    }
+    if has(p.clone(), "--agenda") {
+        let events = emc2.agenda(ws.clone(), emc2.today(), 30u64)
+        for e in events { out("${e.date}  ${e.time_label()}  ${e.title}") }
+        return ()
+    }
+    let ym = flag(p.clone(), "--month") ?? emc2.today()[0..7u64].clone()
+    let events = emc2.events_in_month(ws.clone(), ym.clone())
+    out("-- ${ym} --")
+    for e in events { out("${e.date}  ${e.time_label()}  ${e.title}") }
+}
+
+priv fn sub_views(mut ws: emc2.Workspace, p: ParsedArgs, profile: Option<str>) needs { std.sys.Host } fails { emc2.StoreError, std.sys.IoError } {
+    if flag(p.clone(), "--add") is .Some(name) {
+        let view = emc2.SavedView {
+            name: name.clone(),
+            query: flag(p.clone(), "--query") ?? "",
+            accountId: flag(p.clone(), "--account") ?? "",
+            tab: flag(p.clone(), "--tab") ?? "all",
+            pinned: has(p.clone(), "--pin"),
+        }
+        let saved = emc2.save_view(mut ws, mut view)
+        save(profile, ws)?
+        out("view ${saved.id} saved")
+        return ()
+    }
+    if flag(p.clone(), "--delete") is .Some(id) {
+        if emc2.delete_view(mut ws, id.clone()) { save(profile, ws)?; out("deleted") } else { err("emc2: view not found") }
+        return ()
+    }
+    if flag(p.clone(), "--open") is .Some(id) {
+        let view = ws.find_view(id.clone()) ?? { err("emc2: view not found"); return () }
+        if !emc2.view_available(ws.clone(), view.clone()) { return err("emc2: this view needs an account that is no longer connected") }
+        out("view ${view.name}: query=${view.query} account=${view.accountId} tab=${view.tab}")
+        return ()
+    }
+    if has(p.clone(), "--json") { return print_json(std.json.encode(ws.savedViews)) }
+    for v in ws.savedViews { out("${v.id}  ${v.name}  query=${v.query}  account=${v.accountId}  pinned=${v.pinned}") }
+}
+
+priv fn sub_settings(mut ws: emc2.Workspace, p: ParsedArgs, profile: Option<str>) needs { std.sys.Host } fails { emc2.StoreError, std.sys.IoError } {
+    if p.positional.len() > 0u64 {
+        for pair in p.positional {
+            let eq = pair.find("=") catch { _ => continue }
+            let key = pair[0..eq].clone()
+            let value = pair[eq + 1u64..pair.len()].clone()
+            match key {
+                "openingView" => { ws.settings.openingView = value.clone() }
+                "density" => { ws.settings.density = value.clone() }
+                "appearance" => { ws.settings.appearance = value.clone() }
+                "designSystem" => { ws.settings.designSystem = value.clone() }
+                "accent" => { ws.settings.accent = value.clone() }
+                "privacy" => { ws.settings.privacy = value == "true" || value == "1" }
+                "undoDelay" => { ws.settings.undoDelay = emc2.parse_u64_or(value.clone(), 10u64) }
+                "layout" => { ws.settings.layout = value.clone() }
+                "autopilot" => { ws.settings.autopilotEnabled = value == "true" || value == "1" }
+                "mcpEnabled" => { ws.settings.mcpEnabled = value == "true" || value == "1" }
+                _ => { err("emc2: unknown setting ${key}") }
+            }
+        }
+        save(profile, ws)?
+    }
+    out("openingView=${ws.settings.openingView}")
+    out("density=${ws.settings.density}")
+    out("appearance=${ws.settings.appearance}")
+    out("designSystem=${ws.settings.designSystem}")
+    out("accent=${ws.settings.accent}")
+    out("privacy=${ws.settings.privacy}")
+    out("undoDelay=${ws.settings.undoDelay}")
+}
+
+priv fn sub_backup(mut ws: emc2.Workspace, p: ParsedArgs, profile: Option<str>, mode: str) needs { std.sys.Host } fails { emc2.StoreError, emc2.BackupError, std.os.Errno, std.sys.IoError, std.Malformed } {
+    if p.positional.len() < 2u64 { return err("usage: emc2 export-backup FILE PASSPHRASE | import-backup FILE PASSPHRASE [--preview]") }
+    let file = p.positional[0].clone()
+    let passphrase = p.positional[1].clone()
+    if mode == "export" {
+        let text = emc2.export_backup(ws, passphrase)?
+        std.sys.Fs.write(file.clone(), std.bytes.of_str(text))?
+        out("wrote ${file}")
+    } else {
+        let text = std.sys.Fs.read_text(file.clone())?
+        let payload = emc2.decode_backup(text, passphrase)?
+        out("backup: flags=${payload.messageFlags.len()} commitments=${payload.commitments.len()} rules=${payload.rules.len()} templates=${payload.templates.len()} drafts=${payload.drafts.len()} views=${payload.savedViews.len()}")
+        if has(p.clone(), "--preview") { return () }
+        let report = emc2.merge_backup(mut ws, payload, now())
+        save(profile, ws)?
+        out("merged: flags=${report.flags} commitments=${report.commitments} rules=${report.rules} templates=${report.templates} drafts=${report.drafts} skipped=${report.skipped}")
+    }
+}
+
+priv fn sub_sync(mut ws: emc2.Workspace, profile: Option<str>) needs { std.sys.Host } fails { emc2.StoreError, std.sys.IoError } {
+    let released = emc2.release_snoozes(mut ws, now())
+    let sent = emc2.tick(mut ws, now())
+    let sorted = emc2.apply_sorting(mut ws)
+    ws.lastSync = now()
+    save(profile, ws)?
+    out("release_snoozes=${released} submit=${sent} resorted=${sorted}")
+}
+
+pub fn run(args: Vec<str>) -> u8 needs { std.sys.Host } fails { emc2.StoreError, emc2.SearchError, emc2.BackupError, std.os.Errno, std.sys.IoError, std.Malformed } {
+    let profile: Option<str> = .None
+    let rest: Vec<str> = []
+    let i: u64 = 0u64
+    while i < args.len() {
+        if args[i] == "--profile" && i + 1u64 < args.len() {
+            profile = .Some(args[i + 1u64].clone())
+            i += 2u64
+        } else {
+            rest.push(args[i].clone())
+            i += 1u64
+        }
+    }
+    if rest.len() == 0u64 {
+        out("emc2 <command> [options]")
+        out("commands: help version status accounts list search read thread archive unarchive mark-read unread pin unpin snooze unsnooze handled unhandle move compose outbox contacts today calendar views settings export-backup import-backup sync")
+        return 0u8
+    }
+    let cmd = rest[0].clone()
+    let p = split_args(rest.slice(1u64, rest.len()))
+    let command = cmd.clone()
+    if command == "help" || command == "--help" || command == "-h" {
+        out("emc2 --profile DIR <command> [options]")
+        out("See README.md for the command list.")
+        return 0u8
+    }
+    if command == "version" {
+        out("emc2 0.5.1 (blood)")
+        return 0u8
+    }
+    if command == "export-backup" || command == "import-backup" {
+        let ws = load(profile)?
+        let mode = if command == "export-backup" { "export" } else { "import" }
+        sub_backup(mut ws, p, profile, mode)?
+        return 0u8
+    }
+    let ws = load(profile)?
+    let nowMs = now()
+    match command {
+        "status" => { sub_status(ws, p)?; 0u8 }
+        "accounts" => { sub_accounts(ws, p)?; 0u8 }
+        "list" => { sub_list(ws, p, nowMs)?; 0u8 }
+        "search" => { sub_search(ws, p, nowMs)?; 0u8 }
+        "read" => { sub_read(ws, p, has(p.clone(), "--redact"))?; 0u8 }
+        "thread" => { sub_thread(ws, p)?; 0u8 }
+        "archive" | "unarchive" | "mark-read" | "unread" | "pin" | "unpin" | "unsnooze" | "handled" | "unhandle" | "snooze" | "move" => {
+            action_sub(mut ws, p, profile, command.clone())?; 0u8
+        }
+        "compose" => { sub_compose(mut ws, p, profile)?; 0u8 }
+        "outbox" => { sub_outbox(mut ws, p, profile)?; 0u8 }
+        "contacts" => { sub_contacts(mut ws, p, profile)?; 0u8 }
+        "today" => { sub_today(mut ws, p, profile)?; 0u8 }
+        "calendar" => { sub_calendar(mut ws, p, profile)?; 0u8 }
+        "views" => { sub_views(mut ws, p, profile)?; 0u8 }
+        "settings" => { sub_settings(mut ws, p, profile)?; 0u8 }
+        "sync" => { sub_sync(mut ws, profile)?; 0u8 }
+        "commands" => {
+            for c in emc2.commands() { out("${c.id}  ${c.label}  ${c.shortcut}") }
+            0u8
+        }
+        _ => {
+            err("emc2: unknown command ${command}; run emc2 help")
+            2u8
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        try { run(args)? } catch {
+            std.sys.IoError { .. } => { let _ = std.sys.Stdio.eprintln("emc2: i/o error"); 1u8 }
+            _ => { let _ = std.sys.Stdio.eprintln("emc2: operation failed"); 1u8 }
+        }
+    }
+}
