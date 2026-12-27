@@ -1,5 +1,12 @@
 # Emc² — Blood port
 
+## Download
+
+Latest Linux build (rolling from `main`):
+[emc2-blood-linux-x86_64.tar.gz](https://github.com/Coobyk/emc2-blood/releases/download/latest/emc2-blood-linux-x86_64.tar.gz)
+· [SHA256SUMS.txt](https://github.com/Coobyk/emc2-blood/releases/download/latest/SHA256SUMS.txt)
+· [Release page](https://github.com/Coobyk/emc2-blood/releases/latest)
+
 A native desktop email client ported from
 [collection-of-things/emc2](https://github.com/collection-of-things/emc2) to
 [Blood](https://blood-lang.org), with the user interface built in
