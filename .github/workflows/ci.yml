@@ -155,6 +155,15 @@ jobs:
           blood build emc2cli.main -o dist/emc2-cli.exe
           blood build emc2app.main -o dist/emc2.exe
 
+      - name: Verify GUI subsystem
+        shell: pwsh
+        run: |
+          $bytes = [System.IO.File]::ReadAllBytes('dist\emc2.exe')
+          $pe = [BitConverter]::ToInt32($bytes, 0x3C)
+          $subsystem = [BitConverter]::ToUInt16($bytes, $pe + 0x5C)
+          if ($subsystem -ne 2) { throw "emc2.exe PE subsystem is $subsystem; expected 2 (Windows GUI)" }
+          Write-Host 'emc2.exe uses the Windows GUI subsystem (no console window).'
+
       - name: Smoke test CLI
         shell: pwsh
         run: |
