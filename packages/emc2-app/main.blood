@@ -300,7 +300,7 @@ priv fn run_app() -> u8 needs { ui.WindowHost, std.sys.Host, http.Client } {
                 } else { state.toast = "Could not read attachment"; state.toast_error = true }
             } else if state.pending == "update-check" {
                 state.pending = ""
-                let info = emc2.check_for_updates("0.5.1".clone(), "Coobyk/emc2-rs".clone())
+                let info = emc2.check_for_updates("0.5.1".clone(), "Coobyk/emc2-blood".clone())
                 if info.error.is_empty() {
                     state.update_status = if info.available { "Update available: ${info.tag}" } else { "Up to date (${info.tag})" }
                     state.toast = state.update_status.clone(); state.toast_error = false

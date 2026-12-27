@@ -10,7 +10,7 @@ This folder is the source-of-truth specification for the Blood port of Emc².
 - **Scope:** user-facing desktop inbox parity for the core mail, search,
   sorting, compose, contacts, saved views, Today, local calendar and settings
   behavior, implemented as a Blood native app whose UI is built with BloodUI.
-- **Destination:** Coobyk's existing fork `Coobyk/emc2-rs` (it inherited
+- **Destination:** Coobyk's existing fork `Coobyk/emc2-blood` (it inherited
   public visibility from an earlier fork). No visibility change, CI or release
   was performed; the previous Rust tree is preserved on the `rust-port`
   branch. Ask before any public release action.

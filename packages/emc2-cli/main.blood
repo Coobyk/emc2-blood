@@ -812,7 +812,7 @@ priv fn sub_mcp(mut ws: emc2.Workspace, p: ParsedArgs, profile: Option<str>) nee
 }
 
 priv fn sub_update(p: ParsedArgs) needs { std.sys.Host, http.Client } fails { std.sys.IoError } {
-    let repo = flag(p.clone(), "--repo") ?? "Coobyk/emc2-rs"
+    let repo = flag(p.clone(), "--repo") ?? "Coobyk/emc2-blood"
     if flag(p.clone(), "--download") is .Some(url) {
         let dest = flag(p.clone(), "--dest") ?? "emc2-update"
         let sha = flag(p.clone(), "--sha") ?? ""
