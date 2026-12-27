@@ -467,6 +467,9 @@ pub fn command_list(state: UiState) -> Vec<emc2.Command> {
 }
 
 pub fn handle_click(mut state: UiState, id: str) {
+    if !state.editing.is_empty() && id != "field:${state.editing}" {
+        commit_edit(mut state)
+    }
     let colon = id.find(":") catch { _ => std.u64.MAX }
     if colon < id.len() {
         let prefix = id[0..colon].clone()
@@ -823,12 +826,9 @@ pub fn handle_click(mut state: UiState, id: str) {
             "toast" => state.toast = "",
             "modal" => { state.reader_open = false },
             "accounts" => {
-                if rest == "add" || rest == "apply" {
+                if rest == "add" {
                     if state.acc_address.trim().is_empty() {
-                        if !state.account.is_empty() && !state.acc_name.trim().is_empty() {
-                            let _ = emc2.rename_account(mut state.ws, state.account.clone(), state.acc_name.clone())
-                            state.toast = "Account renamed"; state.toast_error = false; state.dirtySave = true
-                        }
+                        state.toast = "Enter an email address for the new account"; state.toast_error = true
                     } else if !emc2.valid_email(state.acc_address.clone()) {
                         state.toast = "Enter a valid account email"; state.toast_error = true
                     } else {
@@ -840,6 +840,15 @@ pub fn handle_click(mut state: UiState, id: str) {
                         let saved = emc2.add_account(mut state.ws, mut new_acc, state.nowMs)
                         state.toast = "Account ${saved.name} added"; state.toast_error = false
                         state.acc_address = ""; state.acc_password = ""; state.dirtySave = true
+                    }
+                } else if rest == "apply" {
+                    if state.account.is_empty() {
+                        state.toast = "Select an account to rename"; state.toast_error = true
+                    } else if !state.acc_name.trim().is_empty() {
+                        let _ = emc2.rename_account(mut state.ws, state.account.clone(), state.acc_name.trim().clone())
+                        state.toast = "Account renamed"; state.toast_error = false; state.dirtySave = true
+                    } else {
+                        state.toast = "Enter a display name to rename the account"; state.toast_error = true
                     }
                 } else if rest == "sync" {
                     state.pending = "sync-provider"

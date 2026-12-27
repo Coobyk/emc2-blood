@@ -150,3 +150,32 @@ test "command palette opens with control-k" {
     assert state.page == "commands"
     assert state.editing == "commands"
 }
+
+priv fn type_text(mut cx: bloodui.TestAppContext, win: bloodui.WindowId, text: str) -> bool {
+    for codepoint in text.chars() {
+        let _ = cx.simulate_keystroke(win, std.text.from_scalar(codepoint)) catch { _ => return false }
+    }
+    true
+}
+
+test "adding an account keeps the fields typed before clicking add" {
+    let cx = bloodui.TestAppContext.new()
+    defer cx.close()
+    let win = test_window(mut cx)?
+    let entity = cx.app.new_entity(test_state("settings"))?
+    cx.app.set_global(UiBinding { state: entity })?
+    cx.update_window(win, |mut w| w.set_key_down_handler(.Some(ui_key)))?
+    let _ = cx.app.update_entity(entity) { s, _ => s.settings_section = "Accounts" }?
+    click(mut cx, win, entity, "field:accAddress")?
+    assert type_text(mut cx, win, "ada@example.com")
+    click(mut cx, win, entity, "field:accName")?
+    assert type_text(mut cx, win, "Work")
+    click(mut cx, win, entity, "field:accProvider")?
+    assert type_text(mut cx, win, "imap")
+    click(mut cx, win, entity, "accounts:add")?
+    let after = cx.app.read(entity) { s => s.clone() }?
+    assert after.ws.accounts.len() == 3u64
+    assert after.ws.accounts[2].address == "ada@example.com"
+    assert after.ws.accounts[2].name == "Work"
+    assert after.toast.contains("added")
+}
