@@ -44,7 +44,7 @@ pub fn clickable_ids(state: UiState) -> Vec<str> {
         "reader:show-images", "reader:remote-search", "reader:reminder", "reader:ai",
         "compose:attach", "settings:reminder-toggle", "settings:logos"
     ] { ids.push(id.clone()) }
-    for page in ["today", "attention", "inbox", "sent", "archive", "snoozed", "drafts", "scheduled", "handled", "contacts", "calendar", "sessions", "projects", "settings"] {
+    for page in ["today", "attention", "inbox", "sent", "archive", "snoozed", "drafts", "scheduled", "handled", "waiting", "all", "contacts", "calendar", "sessions", "projects", "settings"] {
         ids.push("nav:${page}")
     }
     ids.push("tab:all")
@@ -116,6 +116,15 @@ priv fn parse_profile(args: Vec<str>) -> Option<str> {
     .None
 }
 
+priv fn parse_page(args: Vec<str>) -> Option<str> {
+    let i: u64 = 0u64
+    while i < args.len() {
+        if args[i] == "--page" && i + 1u64 < args.len() { return .Some(args[i + 1u64].clone()) }
+        i += 1u64
+    }
+    .None
+}
+
 priv fn run_app() -> u8 needs { ui.WindowHost, std.sys.Host, http.Client } {
     let profile = emc2.Profile.resolve(parse_profile(std.os.args()))
     let ws = profile.load_or_seed() catch {
@@ -134,6 +143,7 @@ priv fn run_app() -> u8 needs { ui.WindowHost, std.sys.Host, http.Client } {
         "inbox" => "inbox",
         _ => "today",
     }
+    let start_page = parse_page(std.os.args()) ?? start_page
     let today = emc2.today()
     let initial = UiState {
         ws: ws.clone(),
@@ -143,6 +153,7 @@ priv fn run_app() -> u8 needs { ui.WindowHost, std.sys.Host, http.Client } {
         cal_year: std.num.parse_i64(today[0..4u64].clone()) ?? 2026i64,
         cal_month: emc2.parse_u64_or(today[5u64..7u64].clone(), 1u64),
         cal_selected: today.clone(),
+        settings_section: if start_page == "settings" { "Accounts".clone() } else { "Inbox".clone() },
     }
     let bounds = bloodui.Bounds.new(bloodui.point(bloodui.px(0.0), bloodui.px(0.0)), bloodui.size(bloodui.px(1280.0), bloodui.px(800.0)))
     let options = bloodui.WindowOptions { bounds: bloodui.WindowBounds.Windowed { bounds }, title: "Emc²" }

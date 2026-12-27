@@ -125,6 +125,31 @@ pub fn Div.my(move item: Div, n: f32) -> Div {
     item.style.layout.rare[0].margin.bottom = .Px(n)
     item
 }
+pub fn Div.mt(move item: Div, n: f32) -> Div {
+    if item.style.layout.rare.is_empty() { item.style.layout.rare.push(RareLayout {}) }
+    item.style.layout.rare[0].margin.top = .Px(n)
+    item
+}
+pub fn Div.mr(move item: Div, n: f32) -> Div {
+    if item.style.layout.rare.is_empty() { item.style.layout.rare.push(RareLayout {}) }
+    item.style.layout.rare[0].margin.right = .Px(n)
+    item
+}
+pub fn Div.mb(move item: Div, n: f32) -> Div {
+    if item.style.layout.rare.is_empty() { item.style.layout.rare.push(RareLayout {}) }
+    item.style.layout.rare[0].margin.bottom = .Px(n)
+    item
+}
+pub fn Div.ml(move item: Div, n: f32) -> Div {
+    if item.style.layout.rare.is_empty() { item.style.layout.rare.push(RareLayout {}) }
+    item.style.layout.rare[0].margin.left = .Px(n)
+    item
+}
+pub fn Div.flex_none(move item: Div) -> Div {
+    item.style.layout.flex_grow = 0.0
+    item.style.layout.flex_shrink = 0.0
+    item
+}
 pub fn Div.w(move item: Div, len: Length) -> Div { item.style.layout.box_size.width = len; item }
 pub fn Div.h(move item: Div, len: Length) -> Div { item.style.layout.box_size.height = len; item }
 pub fn Div.size(move item: Div, w: Length, h: Length) -> Div { item.style.layout.box_size = bloodui.size(w, h); item }
@@ -162,6 +187,16 @@ pub fn Div.border(move item: Div, n: f32) -> Div {
 pub fn Div.border_1(move item: Div) -> Div {
     if item.style.layout.rare.is_empty() { item.style.layout.rare.push(RareLayout { border: Edges.all<Length>(.Px(1.0)) }) }
     else { item.style.layout.rare[0].border = Edges.all<Length>(.Px(1.0)) }
+    item
+}
+pub fn Div.border_b_1(move item: Div) -> Div {
+    if item.style.layout.rare.is_empty() { item.style.layout.rare.push(RareLayout {}) }
+    item.style.layout.rare[0].border.bottom = .Px(1.0)
+    item
+}
+pub fn Div.border_t_1(move item: Div) -> Div {
+    if item.style.layout.rare.is_empty() { item.style.layout.rare.push(RareLayout {}) }
+    item.style.layout.rare[0].border.top = .Px(1.0)
     item
 }
 pub fn Div.rounded(move item: Div, n: f32) -> Div { item.style.corner_radius = bloodui.px(n); item }

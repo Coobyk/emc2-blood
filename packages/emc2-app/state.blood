@@ -79,7 +79,7 @@ pub struct UiBinding { pub state: bloodui.Entity<UiState> }
 impl bloodui.Global for UiBinding { fn key() -> str { "emc2.ui.binding" } }
 
 pub fn mail_page_name(page: str) -> bool {
-    page == "inbox" || page == "sent" || page == "archive" || page == "snoozed" || page == "drafts" || page == "handled"
+    page == "inbox" || page == "sent" || page == "archive" || page == "snoozed" || page == "drafts" || page == "handled" || page == "waiting" || page == "all"
 }
 
 pub fn mailbox_for(page: str) -> str {
@@ -162,6 +162,15 @@ pub fn remember_undo(mut state: UiState, before: emc2.Message, label: str) {
 pub fn visible_messages(state: UiState) -> Vec<emc2.Message> {
     let nowMs = state.nowMs
     let list = emc2.filter_mailbox(state.ws.clone(), mailbox_for(state.page.clone()), nowMs)
+    if state.page == "waiting" {
+        let waiting: Vec<str> = []
+        for c in state.ws.commitments {
+            if c.state == "waiting" && !c.sourceMessageId.is_empty() { waiting.push(c.sourceMessageId.clone()) }
+        }
+        let kept: Vec<emc2.Message> = []
+        for m in list { if waiting.contains(m.id.clone()) { kept.push(m.clone()) } }
+        list = kept
+    }
     if !state.account.is_empty() { list = emc2.filter_account(list, state.account.clone()) }
     if state.page == "inbox" && state.tab != "all" && !state.tab.is_empty() {
         list = emc2.filter_tab(list, state.tab.clone())

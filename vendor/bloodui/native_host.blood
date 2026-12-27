@@ -223,8 +223,10 @@ pub const FACE_GEIST_REGULAR: u8 = ui.FACE_USER
 pub const FACE_GEIST_MEDIUM: u8 = ui.FACE_USER + 1u8
 pub const FACE_GEIST_SEMIBOLD: u8 = ui.FACE_USER + 2u8
 pub const FACE_GEIST_BOLD: u8 = ui.FACE_USER + 3u8
+pub const FACE_GEIST_MONO: u8 = ui.FACE_USER + 4u8
 
 priv fn native_face(font: Font) -> u8 {
+    if font.family == "Geist Mono" { return FACE_GEIST_MONO }
     if font.family == "Geist" {
         match font.weight {
             .Thin | .ExtraLight | .Light | .Normal => return FACE_GEIST_REGULAR,

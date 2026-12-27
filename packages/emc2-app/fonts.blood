@@ -1,6 +1,7 @@
 namespace emc2app
 
 pub const GEIST_FAMILY: str = "Geist"
+pub const GEIST_MONO_FAMILY: str = "Geist Mono"
 
 priv fn font_search_dirs() -> Vec<str> needs { std.sys.Process } {
     let dirs: Vec<str> = []
@@ -45,4 +46,13 @@ pub fn load_fonts(mut native: bloodui.NativeWindow) needs { ui.WindowHost, std.s
     if !medium.is_empty() { let _ = native.register_face(bloodui.FACE_GEIST_MEDIUM, medium.clone(), 1u8) }
     if !semibold.is_empty() { let _ = native.register_face(bloodui.FACE_GEIST_SEMIBOLD, semibold.clone(), 2u8) }
     if !bold.is_empty() { let _ = native.register_face(bloodui.FACE_GEIST_BOLD, bold.clone(), 3u8) }
+    let mono_regular = find_font_file("GeistMono-Regular.ttf")
+    if !mono_regular.is_empty() {
+        let _ = native.window.load_font_file(GEIST_MONO_FAMILY.clone(), .Normal, .Normal, mono_regular.clone()) catch { _ => 0u64 }
+        let _ = native.register_face(bloodui.FACE_GEIST_MONO, mono_regular.clone(), 0u8)
+        let mono_medium = find_font_file("GeistMono-Medium.ttf")
+        if !mono_medium.is_empty() {
+            let _ = native.window.load_font_file(GEIST_MONO_FAMILY.clone(), .Medium, .Normal, mono_medium.clone()) catch { _ => 0u64 }
+        }
+    }
 }
