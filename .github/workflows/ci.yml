@@ -111,7 +111,7 @@ jobs:
               --latest
           fi
           for old in $(gh release view latest --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name'); do
-            if [[ "$old" == emc2-blood-linux-x86_64-*.tar.gz && "$old" != "$archive" ]]; then
+            if [[ ( "$old" == emc2-blood-linux-x86_64-*.tar.gz || "$old" == emc2-blood-linux-x86_64.tar.gz ) && "$old" != "$archive" ]]; then
               gh release delete-asset latest "$old" --repo "$GITHUB_REPOSITORY" --yes
             fi
           done
