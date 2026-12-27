@@ -1,0 +1,144 @@
+namespace emc2
+
+pub struct LocalRequest {
+    pub method: str = ""
+    pub path: str = ""
+    pub query: str = ""
+    pub headers: Vec<(str, str)> = []
+    pub body: str = ""
+}
+
+pub struct LocalResponse {
+    pub status: u16 = 200u16
+    pub content_type: str = "application/json"
+    pub headers: Vec<(str, str)> = []
+    pub body: str = ""
+}
+
+pub fn LocalResponse.json(status: u16, body: str) -> LocalResponse {
+    LocalResponse { status, content_type: "application/json", body: body.clone() }
+}
+
+pub fn LocalResponse.text(status: u16, body: str) -> LocalResponse {
+    LocalResponse { status, content_type: "text/plain; charset=utf-8", body: body.clone() }
+}
+
+pub fn LocalResponse.html(status: u16, body: str) -> LocalResponse {
+    LocalResponse { status, content_type: "text/html; charset=utf-8", body: body.clone() }
+}
+
+pub fn LocalRequest.header(req: LocalRequest, name: str) -> Option<str> {
+    let lower = ascii_lower(name.clone())
+    for h in req.headers {
+        if ascii_lower(h.0.clone()) == lower { return .Some(h.1.clone()) }
+    }
+    .None
+}
+
+priv fn find_crlf2(bytes: std.bytes.Bytes, from: u64) -> Option<u64> {
+    let view = bytes.view_of()
+    let i = from
+    while i + 3u64 < view.len() {
+        if view[i] == 13u8 && view[i + 1u64] == 10u8 && view[i + 2u64] == 13u8 && view[i + 3u64] == 10u8 {
+            return .Some(i)
+        }
+        i += 1u64
+    }
+    .None
+}
+
+pub fn read_request(fd: std.os.Fd) -> Option<LocalRequest> needs { std.sys.Net } fails { std.sys.IoError } {
+    let bytes = std.bytes.Bytes.with_capacity(8192u64)
+    let header_end: u64 = 0u64
+    let found = false
+    while !found {
+        let got = std.sys.Net.recv_upto(fd, mut bytes, 8192u64)?
+        if got == 0u64 { return .None }
+        if find_crlf2(bytes.clone(), header_end) is .Some(at) {
+            header_end = at
+            found = true
+        }
+        if bytes.len() > 1048576u64 { return .None }
+    }
+    let head_text = bytes.view_range(0u64, header_end).to_str() catch { _ => return .None }
+    let lines = head_text.split("\r\n")
+    if lines.len() == 0u64 { return .None }
+    let parts = lines[0].clone().split(" ")
+    if parts.len() < 2u64 { return .None }
+    let method = parts[0].clone()
+    let target = parts[1].clone()
+    let qpos = target.find("?") catch { _ => target.len() }
+    let path = target[0u64..qpos].clone()
+    let query = if qpos < target.len() { target[qpos + 1u64..target.len()].clone() } else { "" }
+    let headers: Vec<(str, str)> = []
+    for i in 1..lines.len() {
+        let line = lines[i].clone()
+        if line.is_empty() { continue }
+        let colon = line.find(":") catch { _ => continue }
+        let name = line[0u64..colon].trim().clone()
+        let value = line[colon + 1u64..line.len()].trim().clone()
+        headers.push((name, value))
+    }
+    let req = LocalRequest { method, path, query, headers, body: "" }
+    let content_length = std.num.parse_u64(req.header("content-length".clone()) ?? "0") catch { _ => 0u64 }
+    let body_start = header_end + 4u64
+    let safe_len = std.num.min(content_length, 32u64 * 1024u64 * 1024u64)
+    while bytes.len() < body_start + safe_len {
+        let got = std.sys.Net.recv_upto(fd, mut bytes, 65536u64)?
+        if got == 0u64 { break }
+    }
+    if safe_len > 0u64 && bytes.len() >= body_start + safe_len {
+        req.body = bytes.view_range(body_start, body_start + safe_len).to_str() catch { _ => "" }
+    }
+    .Some(req)
+}
+
+pub fn write_response(fd: std.os.Fd, resp: LocalResponse) needs { std.sys.Net } fails { std.sys.IoError } {
+    let reason = status_reason(resp.status)
+    let out = "HTTP/1.1 ${resp.status} ${reason}\r\nContent-Type: ${resp.content_type}\r\nContent-Length: ${resp.body.len()}\r\nConnection: close\r\n"
+    for h in resp.headers {
+        out.push("${h.0}: ${h.1}\r\n")
+    }
+    out.push("\r\n")
+    out.push(resp.body.clone())
+    std.sys.Net.send(fd, std.bytes.of_str(out).view_of())?
+}
+
+pub fn status_reason(status: u16) -> str {
+    match status {
+        200u16 => "OK"
+        201u16 => "Created"
+        204u16 => "No Content"
+        400u16 => "Bad Request"
+        401u16 => "Unauthorized"
+        403u16 => "Forbidden"
+        404u16 => "Not Found"
+        405u16 => "Method Not Allowed"
+        409u16 => "Conflict"
+        413u16 => "Payload Too Large"
+        429u16 => "Too Many Requests"
+        500u16 => "Internal Server Error"
+        _ => "OK"
+    }
+}
+
+pub fn open_listener(port: u16, any: bool) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
+    let addr = if any { std.sys.SocketAddr.unspecified(port) } else { std.sys.SocketAddr.localhost(port) }
+    std.sys.Net.listen(addr, std.sys.ListenOptions { backlog: 16 })?
+}
+
+pub fn serve_one_connection(fd: std.os.Fd) -> () needs { std.sys.Net } {
+}
+
+pub fn query_param(query: str, key: str) -> Option<str> {
+    for pair in query.split("&") {
+        let eq = try { pair.find("=")? } catch {
+            _ => { continue }
+        }
+        let k = pair[0u64..eq].clone()
+        if k == key {
+            return .Some(pair[eq + 1u64..pair.len()].clone())
+        }
+    }
+    .None
+}

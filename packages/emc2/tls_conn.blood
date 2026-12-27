@@ -1,0 +1,144 @@
+namespace emc2
+
+pub enum NetError { Dns { message: str }, Connect { message: str }, Tls { message: str }, Io { message: str }, Timeout { message: str }, Protocol { message: str } }
+
+pub fn seed32() -> [u8; 32] needs { std.sys.Random } fails { NetError } {
+    let out: [u8; 32] = [0u8; 32]
+    let bytes = std.sys.Random.bytes(32u64) catch { _ => fail NetError.Io { message: "random failed" } }
+    for i in 0..32u64 { out[i] = bytes[i] }
+    out
+}
+
+pub fn tls_dial(host: str, port: u16, timeout_ms: u64) -> (tls.io.Stream, std.bytes.Bytes) needs { std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { NetError } {
+    let ips = std.sys.Dns.resolve(host.clone()) catch { _ => fail NetError.Dns { message: "Could not resolve ${host}" } }
+    if ips.len() == 0u64 { fail NetError.Dns { message: "Could not resolve ${host}" } }
+    let addr = std.sys.SocketAddr.parse("${ips[0]}:${port}") catch { _ => fail NetError.Connect { message: "Bad address" } }
+    let roots = tls.TrustStore.system() catch { _ => fail NetError.Tls { message: "Could not load trust roots" } }
+    let cfg = tls.ClientConfig { server_name: tls.ServerName.Dns { name: host.clone() }, roots, alpn: [] }
+    let seed = seed32()?
+    let now = std.sys.Clock.wall()
+    let ts = std.os.Timespec { sec: (timeout_ms / 1000u64).to_i64(), nsec: ((timeout_ms % 1000u64) * 1000000u64).to_i64() }
+    let fd = std.sys.Net.connect(addr, Option.Some(ts)) catch { _ => fail NetError.Connect { message: "Could not connect to ${host}:${port}" } }
+    let hs = tls.io.Handshake.client(move cfg, move fd, seed, now, now.ns.to_u64() / 1000000u64, timeout_ms)
+    let state = hs
+    loop {
+        match state.drive(now.ns.to_u64() / 1000000u64) catch { _ => fail NetError.Tls { message: "TLS handshake failed for ${host}" } } {
+            .Open { stream } => { return (stream, std.bytes.Bytes.new()) }
+            .Waiting { hs: waiting } => {
+                state = waiting
+                std.sys.Clock.sleep(std.time.millis(5i64))
+            }
+        }
+    }
+}
+
+pub fn tls_write(move stream: tls.io.Stream, text: str) -> tls.io.Stream needs { std.sys.Net, std.sys.Clock } fails { NetError } {
+    let data = std.bytes.of_str(text.clone())
+    let view = data.view_of()
+    let offset: u64 = 0u64
+    let guard: u64 = 0u64
+    let current = stream
+    while offset < data.len() {
+        let (s2, flow) = current.write(view[offset..data.len()])
+        current = s2
+        match flow {
+            .Moved { n } => { offset += n }
+            .Blocked => {
+                guard += 1u64
+                if guard > 20000u64 { current.close(); fail NetError.Timeout { message: "Socket write stalled" } }
+                std.sys.Clock.sleep(std.time.millis(1i64))
+            }
+            .Ended => { current.close(); fail NetError.Io { message: "Connection closed while writing" } }
+            .Failed { .. } => { current.close(); fail NetError.Io { message: "TLS write failed" } }
+        }
+    }
+    match current.flush() {
+        .Done => ()
+        .Pending => { std.sys.Clock.sleep(std.time.millis(1i64)) }
+        .Failed { .. } => { current.close(); fail NetError.Io { message: "TLS flush failed" } }
+    }
+    current
+}
+
+pub fn tls_read_until(move stream: tls.io.Stream, move rx_in: std.bytes.Bytes, marker: str, timeout_ms: u64) -> (tls.io.Stream, std.bytes.Bytes, Option<str>) needs { std.sys.Clock, std.sys.Net } fails { NetError } {
+    let waited: u64 = 0u64
+    let current = stream
+    let rx = rx_in
+    loop {
+        let text = rx.to_str() catch { _ => "" }
+        let at = try { text.find(marker.clone())? } catch { _ => std.u64.MAX }
+        if at < text.len() {
+            let end = at + marker.len()
+            let line = text[0u64..end].clone()
+            rx = std.bytes.Bytes.from_vec(std.bytes.of_str(text[end..text.len()].clone()))
+            return (current, rx, .Some(line))
+        }
+        let (s2, flow) = current.read(mut rx)
+        current = s2
+        match flow {
+            .Moved { .. } => { waited = 0u64 }
+            .Blocked => {
+                std.sys.Clock.sleep(std.time.millis(5i64))
+                waited += 5u64
+                if waited > timeout_ms {
+                    return (current, rx, .None)
+                }
+            }
+            .Ended => return (current, rx, .None)
+            .Failed { .. } => { current.close(); fail NetError.Io { message: "TLS read failed" } }
+        }
+    }
+}
+
+pub fn tls_close(move stream: tls.io.Stream) needs { std.sys.Net } {
+    stream.close()
+}
+
+pub fn tls_read_exact(move stream: tls.io.Stream, move rx_in: std.bytes.Bytes, count: u64, timeout_ms: u64) -> (tls.io.Stream, std.bytes.Bytes, str) needs { std.sys.Clock, std.sys.Net } fails { NetError } {
+    let current = stream
+    let rx = rx_in
+    let waited: u64 = 0u64
+    while rx.len() < count {
+        let (s2, flow) = current.read(mut rx)
+        current = s2
+        match flow {
+            .Moved { .. } => { waited = 0u64 }
+            .Blocked => {
+                std.sys.Clock.sleep(std.time.millis(5i64))
+                waited += 5u64
+                if waited > timeout_ms {
+                    let partial = rx.to_str() catch { _ => "" }
+                    return (current, rx, partial)
+                }
+            }
+            .Ended => {
+                let partial = rx.to_str() catch { _ => "" }
+                return (current, rx, partial)
+            }
+            .Failed { .. } => { current.close(); fail NetError.Io { message: "TLS read failed" } }
+        }
+    }
+    let take = std.num.min(count, rx.len())
+    let content = rx.to_str() catch { _ => "" }
+    let head = if take < content.len() { content[0u64..take].clone() } else { content.clone() }
+    let rest = if take < content.len() { content[take..content.len()].clone() } else { "" }
+    rx = std.bytes.Bytes.from_vec(std.bytes.of_str(rest))
+    (current, rx, head)
+}
+
+
+pub fn tls_handshake_fd(move fd: std.os.Fd, host: str, move roots: tls.TrustStore, seed: [u8; 32], timeout_ms: u64) -> (tls.io.Stream, std.bytes.Bytes) needs { std.sys.Net, std.sys.Clock } fails { NetError } {
+    let cfg = tls.ClientConfig { server_name: tls.ServerName.Dns { name: host.clone() }, roots, alpn: [] }
+    let now = std.sys.Clock.wall()
+    let hs = tls.io.Handshake.client(move cfg, move fd, seed, now, now.ns.to_u64() / 1000000u64, timeout_ms)
+    let state = hs
+    loop {
+        match state.drive(now.ns.to_u64() / 1000000u64) catch { _ => fail NetError.Tls { message: "TLS handshake failed for ${host}" } } {
+            .Open { stream } => { return (stream, std.bytes.Bytes.new()) }
+            .Waiting { hs: waiting } => {
+                state = waiting
+                std.sys.Clock.sleep(std.time.millis(5i64))
+            }
+        }
+    }
+}

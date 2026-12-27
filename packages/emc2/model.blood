@@ -27,6 +27,19 @@ pub struct Account {
     pub provider: str = "imap"
     pub color: u8 = 0u8
     pub unified: bool = true
+    pub incomingHost: str = ""
+    pub incomingPort: u16 = 993u16
+    pub outgoingHost: str = ""
+    pub outgoingPort: u16 = 465u16
+    pub username: str = ""
+    pub password: str = ""
+    pub oauthProvider: str = ""
+    pub oauthAccess: str = ""
+    pub oauthRefresh: str = ""
+    pub oauthExpires: i64 = 0i64
+    pub connected: bool = true
+    pub lastError: str = ""
+    pub lastSync: i64 = 0i64
 }
 
 @derive(std.Json, Eq)
@@ -35,6 +48,7 @@ pub struct Attachment {
     pub filename: str = ""
     pub mime: str = ""
     pub size: u64 = 0u64
+    pub data: Vec<u8> = []
 }
 
 @derive(std.Json, Eq)
@@ -71,6 +85,10 @@ pub struct Message {
     pub unsubscribe: Option<Unsubscribe> = .None
     pub messageId: str = ""
     pub manualCategory: bool = false
+    pub html: str = ""
+    pub remoteImages: Vec<str> = []
+    pub bodyUnavailable: bool = false
+    pub imapUid: u64 = 0u64
 }
 
 @derive(std.Json, Eq)
@@ -167,6 +185,12 @@ pub struct CalendarEvent {
     pub followUp: str = ""
     pub accountId: str = ""
     pub sourceMessageId: str = ""
+    pub attendees: Vec<str> = []
+    pub organizer: str = ""
+    pub sequence: u64 = 0u64
+    pub googleId: str = ""
+    pub etag: str = ""
+    pub htmlLink: str = ""
 }
 
 @derive(std.Json, Eq)
@@ -253,6 +277,103 @@ pub struct Settings {
     pub replyModel: str = ""
     pub autopilotEnabled: bool = false
     pub autopilotCategories: Vec<str> = ["newsletters", "promotions"]
+    pub notifyEnabled: bool = true
+    pub quietStart: str = ""
+    pub quietEnd: str = ""
+    pub replyReminderEnabled: bool = false
+    pub replyReminderDays: u64 = 3u64
+    pub jevProvider: str = ""
+    pub jevKey: str = ""
+    pub jevEndpoint: str = ""
+    pub jevModel: str = ""
+    pub aiProvider: str = ""
+    pub aiKey: str = ""
+    pub aiEndpoint: str = ""
+    pub aiModel: str = ""
+    pub phoneAccessEnabled: bool = false
+    pub phonePort: u16 = 32146u16
+    pub phonePairCode: str = ""
+    pub autoCheckUpdates: bool = false
+    pub senderLogos: bool = true
+    pub activeTheme: str = ""
+    pub googleClientId: str = ""
+    pub googleClientSecret: str = ""
+    pub microsoftClientId: str = ""
+    pub microsoftClientSecret: str = ""
+}
+
+@derive(std.Json, Eq)
+pub struct WorkSession {
+    pub id: str = ""
+    pub title: str = ""
+    pub accountId: str = ""
+    pub sourceMessageId: str = ""
+    pub taskId: str = ""
+    pub date: str = ""
+    pub startMin: u32 = 0u32
+    pub endMin: u32 = 0u32
+    pub state: str = "planned"
+    pub busy: bool = true
+    pub createdAt: i64 = 0i64
+}
+
+@derive(std.Json, Eq)
+pub struct ReplyReminder {
+    pub id: str = ""
+    pub messageId: str = ""
+    pub accountId: str = ""
+    pub dueDate: str = ""
+    pub note: str = ""
+    pub done: bool = false
+    pub createdAt: i64 = 0i64
+}
+
+@derive(std.Json, Eq)
+pub struct McpGrant {
+    pub id: str = ""
+    pub name: str = ""
+    pub token: str = ""
+    pub accountIds: Vec<str> = []
+    pub tools: Vec<str> = []
+    pub enabled: bool = true
+    pub createdAt: i64 = 0i64
+}
+
+@derive(std.Json, Eq)
+pub struct OAuthToken {
+    pub accountId: str = ""
+    pub provider: str = ""
+    pub accessToken: str = ""
+    pub refreshToken: str = ""
+    pub expiresAt: i64 = 0i64
+    pub scope: str = ""
+}
+
+@derive(std.Json, Eq)
+pub struct PaletteHex {
+    pub frame: u32 = 0xF7F7F5
+    pub pane: u32 = 0xFFFFFF
+    pub raised: u32 = 0xFFFFFF
+    pub soft: u32 = 0xF1F1EF
+    pub ink: u32 = 0x1F1F1E
+    pub body: u32 = 0x2C2C2A
+    pub muted: u32 = 0x656461
+    pub rule: u32 = 0xEBEBEA
+    pub selected: u32 = 0xEBEBEA
+    pub accent: u32 = 0x1864B4
+    pub primary: u32 = 0x1864B4
+    pub primaryInk: u32 = 0xFFFFFF
+    pub danger: u32 = 0xB4233C
+    pub success: u32 = 0x216A4C
+    pub warning: u32 = 0x8A5812
+}
+
+@derive(std.Json, Eq)
+pub struct CustomTheme {
+    pub id: str = ""
+    pub name: str = ""
+    pub light: PaletteHex = PaletteHex {}
+    pub dark: PaletteHex = PaletteHex { frame: 0x141414, pane: 0x191919, raised: 0x202020, soft: 0x252525, ink: 0xEDEDED, body: 0xE0E0E0, muted: 0x9C9C9C, rule: 0x282828, selected: 0x2A2A2A, accent: 0x529CCA, primary: 0x529CCA, primaryInk: 0x111111, danger: 0xF28B9C, success: 0x7FD4A8, warning: 0xE8B974 }
 }
 
 @derive(std.Json, Eq)
@@ -285,6 +406,12 @@ pub struct Workspace {
     pub settings: Settings = Settings {}
     pub privacyWords: Vec<str> = []
     pub triage: Vec<TriageItem> = []
+    pub workSessions: Vec<WorkSession> = []
+    pub reminders: Vec<ReplyReminder> = []
+    pub customThemes: Vec<CustomTheme> = []
+    pub mcpGrants: Vec<McpGrant> = []
+    pub oauth: Vec<OAuthToken> = []
+    pub pendingInvitations: Vec<str> = []
     pub lastSync: i64 = 0i64
     pub firstImportDone: bool = false
     pub seedDone: bool = false
@@ -396,4 +523,46 @@ pub fn Message.is_inbox(m: Message, now: i64) -> bool {
 pub fn Message.display_sender(m: Message) -> str {
     if m.fromName.is_empty() { return m.fromEmail.clone() }
     m.fromName.clone()
+}
+
+pub fn Workspace.find_account_index(ws: Workspace, id: str) -> Option<u64> {
+    for i in 0..ws.accounts.len() {
+        if ws.accounts[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+pub fn Workspace.find_work_session(ws: Workspace, id: str) -> Option<WorkSession> {
+    for s in ws.workSessions {
+        if s.id == id { return .Some(s.clone()) }
+    }
+    .None
+}
+
+pub fn Workspace.find_reminder(ws: Workspace, id: str) -> Option<ReplyReminder> {
+    for r in ws.reminders {
+        if r.id == id { return .Some(r.clone()) }
+    }
+    .None
+}
+
+pub fn Workspace.find_grant(ws: Workspace, token: str) -> Option<McpGrant> {
+    for g in ws.mcpGrants {
+        if g.token == token && g.enabled { return .Some(g.clone()) }
+    }
+    .None
+}
+
+pub fn Workspace.find_custom_theme(ws: Workspace, id: str) -> Option<CustomTheme> {
+    for t in ws.customThemes {
+        if t.id == id { return .Some(t.clone()) }
+    }
+    .None
+}
+
+pub fn Workspace.find_event(ws: Workspace, id: str) -> Option<CalendarEvent> {
+    for e in ws.events {
+        if e.id == id { return .Some(e.clone()) }
+    }
+    .None
 }

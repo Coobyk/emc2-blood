@@ -1,0 +1,367 @@
+namespace emc2
+
+pub enum OAuthError { MissingConfig { message: str }, Http { message: str }, Parse { message: str }, NoToken { message: str } }
+
+pub fn url_encode(x: str) -> str {
+    let out = ""
+    std.url.encode_component(mut out, x.clone())
+    out
+}
+
+pub fn oauth_provider(provider: str) -> str {
+    match provider {
+        "gmail" | "google" => "google"
+        "microsoft" | "outlook" => "microsoft"
+        _ => "generic"
+    }
+}
+
+pub fn oauth_auth_endpoint(provider: str) -> str {
+    match oauth_provider(provider) {
+        "google" => "https://accounts.google.com/o/oauth2/v2/auth"
+        "microsoft" => "https://login.microsoftonline.com/common/oauth2/v2.0/authorize"
+        _ => ""
+    }
+}
+
+pub fn oauth_token_endpoint(provider: str) -> str {
+    match oauth_provider(provider) {
+        "google" => "https://oauth2.googleapis.com/token"
+        "microsoft" => "https://login.microsoftonline.com/common/oauth2/v2.0/token"
+        _ => ""
+    }
+}
+
+pub fn oauth_scopes(provider: str) -> str {
+    match oauth_provider(provider) {
+        "google" => "openid email https://mail.google.com/ https://www.googleapis.com/auth/calendar.events"
+        "microsoft" => "openid email offline_access Mail.ReadWrite Mail.Send Calendars.ReadWrite"
+        _ => "openid email"
+    }
+}
+
+pub fn oauth_auth_url(provider: str, clientId: str, redirectUri: str, state: str) -> str {
+    let base = oauth_auth_endpoint(provider.clone())
+    "${base}?client_id=${url_encode(clientId)}&redirect_uri=${url_encode(redirectUri)}&response_type=code&access_type=offline&prompt=consent&scope=${url_encode(oauth_scopes(provider.clone()))}&state=${url_encode(state)}"
+}
+
+pub fn oauth_exchange_code(provider: str, clientId: str, clientSecret: str, code: str, redirectUri: str, accountId: str) -> OAuthToken needs { http.Client, std.sys.Clock } fails { OAuthError } {
+    let endpoint = oauth_token_endpoint(provider.clone())
+    if clientId.is_empty() || endpoint.is_empty() { fail OAuthError.MissingConfig { message: "OAuth client is not configured" } }
+    let form = "grant_type=authorization_code&client_id=${url_encode(clientId)}&client_secret=${url_encode(clientSecret)}&code=${url_encode(code)}&redirect_uri=${url_encode(redirectUri)}"
+    oauth_token_request(endpoint, form, provider, accountId)?
+}
+
+pub fn oauth_refresh(provider: str, clientId: str, clientSecret: str, refreshToken: str, accountId: str) -> OAuthToken needs { http.Client, std.sys.Clock } fails { OAuthError } {
+    let endpoint = oauth_token_endpoint(provider.clone())
+    if clientId.is_empty() || endpoint.is_empty() { fail OAuthError.MissingConfig { message: "OAuth client is not configured" } }
+    let form = "grant_type=refresh_token&client_id=${url_encode(clientId)}&client_secret=${url_encode(clientSecret)}&refresh_token=${url_encode(refreshToken)}"
+    oauth_token_request(endpoint, form, provider, accountId)?
+}
+
+priv fn oauth_token_request(endpoint: str, form: str, provider: str, accountId: str) -> OAuthToken needs { http.Client, std.sys.Clock } fails { OAuthError } {
+    let req = http.ClientRequest.post(endpoint.clone()).with_header("Content-Type".clone(), "application/x-www-form-urlencoded".clone()) catch { _ => fail OAuthError.Http { message: "Invalid request header" } }
+    let resp = http.Client.execute(req.with_text_body(form)) catch { _ => fail OAuthError.Http { message: "OAuth token request failed" } }
+    if !resp.is_ok() { fail OAuthError.Http { message: "OAuth token endpoint returned HTTP ${resp.status}" } }
+    let text = resp.text() catch { _ => fail OAuthError.Parse { message: "OAuth response was not text" } }
+    let cursor = std.json.Cursor.new(std.bytes.of_str(text.clone()).view_of())
+    let access = try { cursor.opt_str("access_token".clone())? } catch { _ => .None }
+    if access is .None { fail OAuthError.Parse { message: "OAuth response did not contain an access token" } }
+    let refresh = try { cursor.opt_str("refresh_token".clone())? } catch { _ => .None } ?? ""
+    let expires_in = try { cursor.opt_u64("expires_in".clone())? } catch { _ => .None } ?? 3600u64
+    let token = OAuthToken {
+        accountId: accountId.clone(),
+        provider: oauth_provider(provider.clone()),
+        accessToken: access ?? "",
+        refreshToken: refresh,
+        expiresAt: now_ms() + expires_in.to_i64() * 1000i64,
+        scope: try { cursor.opt_str("scope".clone())? } catch { _ => .None } ?? "",
+    }
+    token
+}
+
+pub fn account_token_valid(a: Account, now: i64) -> bool {
+    !a.oauthAccess.is_empty() && a.oauthExpires > now + 60000i64
+}
+
+pub fn ensure_oauth_token(mut ws: Workspace, accountId: str) -> Account needs { http.Client, std.sys.Clock } fails { OAuthError } {
+    let idx = match ws.find_account_index(accountId.clone()) { .Some(i) => i, .None => fail OAuthError.NoToken { message: "Account not found" } }
+    let account = ws.accounts[idx].clone()
+    if account_token_valid(account.clone(), now_ms()) { return account }
+    if account.oauthRefresh.is_empty() { fail OAuthError.NoToken { message: "Account is not connected to OAuth" } }
+    let provider = account.oauthProvider.clone()
+    let (client_id, client_secret) = if oauth_provider(provider.clone()) == "google" {
+        (ws.settings.googleClientId.clone(), ws.settings.googleClientSecret.clone())
+    } else {
+        (ws.settings.microsoftClientId.clone(), ws.settings.microsoftClientSecret.clone())
+    }
+    let token = oauth_refresh(provider, client_id, client_secret, account.oauthRefresh.clone(), accountId.clone())?
+    ws.accounts[idx].oauthAccess = token.accessToken.clone()
+    if !token.refreshToken.is_empty() { ws.accounts[idx].oauthRefresh = token.refreshToken.clone() }
+    ws.accounts[idx].oauthExpires = token.expiresAt
+    ws.accounts[idx].connected = true
+    ws.accounts[idx].lastError = ""
+    ws.accounts[idx].clone()
+}
+
+priv fn b64url_decode(data: str) -> str {
+    let bytes = std.enc.base64_decode_vec_with(data.clone(), std.enc.Base64.UrlNoPad, std.enc.Base64Mode.Lenient) catch { _ => [] }
+    std.text.from_utf8_lossy(bytes.view_of())
+}
+
+pub fn gmail_fetch_message(token: str, id: str, accountId: str, ws: Workspace) -> Option<Message> needs { http.Client } {
+    let url = "https://gmail.googleapis.com/gmail/v1/users/me/messages/${id}?format=full"
+    let req = http.ClientRequest.get(url.clone()).with_bearer(token.clone()) catch { _ => return .None }
+    let resp = http.Client.execute(req) catch { _ => return .None }
+    if !resp.is_ok() { return .None }
+    let text = resp.text() catch { _ => return .None }
+    .Some(gmail_parse_message(text, accountId, ws))
+}
+
+pub fn gmail_parse_message(text: str, accountId: str, ws: Workspace) -> Message {
+    let msg = Message { accountId: accountId.clone(), direction: "received", mailbox: "inbox" }
+    let cursor = std.json.Cursor.new(std.bytes.of_str(text.clone()).view_of())
+    let id = try { cursor.opt_str("id".clone())? } catch { _ => .None } ?? ""
+    let thread = try { cursor.opt_str("threadId".clone())? } catch { _ => .None } ?? ""
+    let snippet = try { cursor.opt_str("snippet".clone())? } catch { _ => .None } ?? ""
+    let internal = try { cursor.opt_u64("internalDate".clone())? } catch { _ => .None } ?? 0u64
+    msg.id = "gmail_${id}"
+    msg.threadId = thread
+    msg.snippet = snippet
+    msg.date = internal.to_i64()
+    msg.messageId = "<${id}@gmail>"
+    let labels = try { cursor.field("labelIds".clone())? } catch { _ => std.json.Cursor.new([]) }
+    let unread = gmail_has_label(labels.clone(), "UNREAD")
+    msg.read = !unread
+    let payload = try { cursor.field("payload".clone())? } catch { _ => std.json.Cursor.new([]) }
+    let g = gmail_parse_headers(payload.clone())
+    msg.fromName = g.0
+    msg.fromEmail = g.1
+    msg.to = g.2
+    msg.cc = g.3
+    msg.subject = g.4
+    if g.5 > 0i64 { msg.date = g.5 }
+    if g.6.len() > 0u64 { msg.messageId = g.6 }
+    if g.7 is .Some(u) { msg.unsubscribe = Option.Some(u) }
+    let body = gmail_extract_body(payload)
+    if !body.1.is_empty() { msg.html = body.1.clone(); msg.remoteImages = analyze_html(body.1.clone()).images }
+    msg.body = if !body.0.is_empty() { body.0 } else if !msg.html.is_empty() { analyze_html(msg.html.clone()).text } else { msg.snippet.clone() }
+    let sorted = sort_message(ws.clone(), msg)
+    sorted
+}
+
+priv fn gmail_has_label(labels: std.json.Cursor, name: str) -> bool {
+    let c = labels
+    loop {
+        let elem = try { c.next_elem()? } catch { _ => return false }
+        let value = match elem.clone() { .Some(e) => try { e.as_str()? } catch { _ => "" }, .None => break }
+        if value == name { return true }
+    }
+    false
+}
+
+priv fn gmail_parse_headers(payload: std.json.Cursor) -> (str, str, str, str, str, i64, str, Option<Unsubscribe>) {
+    let name = ""
+    let addr = ""
+    let to = ""
+    let cc = ""
+    let subject = ""
+    let date: i64 = 0i64
+    let mid = ""
+    let unsub: Option<Unsubscribe> = .None
+    let headers = try { payload.field("headers".clone())? } catch { _ => return (name, addr, to, cc, subject, date, mid, unsub) }
+    let c = headers
+    loop {
+        let elem = try { c.next_elem()? } catch { _ => break }
+        let item = match elem { .Some(e) => e, .None => break }
+        let key = ascii_lower((try { item.opt_str("name".clone())? } catch { _ => .None }) ?? "")
+        let value = (try { item.opt_str("value".clone())? } catch { _ => .None }) ?? ""
+        match key {
+            "from" => { let p = parse_address(decode_header_words(value)); name = p.0; addr = p.1 }
+            "to" => to = value.clone()
+            "cc" => cc = value.clone()
+            "subject" => subject = decode_header_words(value)
+            "date" => { if parse_rfc2822(value.clone()) is .Some(ts) { date = ts } }
+            "message-id" => mid = value.trim().clone()
+            "list-unsubscribe" => {
+                if first_unsubscribe_target(value.clone()) is .Some(target) {
+                    let lower = ascii_lower(target.clone())
+                    let kind = if lower.starts_with("mailto:") { "mailto" } else if lower.starts_with("https://") { "https" } else { "http" }
+                    unsub = Option.Some(Unsubscribe { kind, target })
+                }
+            }
+            _ => ()
+        }
+    }
+    (name, addr, to, cc, subject, date, mid, unsub)
+}
+
+priv fn gmail_extract_body(payload: std.json.Cursor) -> (str, str) {
+    let plain = ""
+    let html = ""
+    let mime = ascii_lower((try { payload.opt_str("mimeType".clone())? } catch { _ => .None }) ?? "")
+    let body = try { payload.get_field("body".clone())? } catch { _ => .None }
+    if body is .Some(b) {
+        let data = try { b.opt_str("data".clone())? } catch { _ => .None } ?? ""
+        if !data.is_empty() {
+            let decoded = b64url_decode(data)
+            if mime.starts_with("text/html") { html = decoded }
+            else if mime.starts_with("text/plain") { plain = decoded }
+        }
+    }
+    let parts = try { payload.get_field("parts".clone())? } catch { _ => .None }
+    if parts is .Some(p) {
+        let c = p
+        loop {
+            let elem = try { c.next_elem()? } catch { _ => break }
+            let part = match elem { .Some(e) => e, .None => break }
+            let sub = gmail_extract_body(part)
+            if plain.is_empty() && !sub.0.is_empty() { plain = sub.0.clone() }
+            if html.is_empty() && !sub.1.is_empty() { html = sub.1.clone() }
+        }
+    }
+    (plain, html)
+}
+
+pub fn gmail_list_ids(token: str, query: str, max_results: u64) -> Vec<str> needs { http.Client } {
+    let url = "https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=${max_results}&q=${url_encode(query.clone())}"
+    let req = http.ClientRequest.get(url.clone()).with_bearer(token.clone()) catch { _ => return [] }
+    let resp = http.Client.execute(req) catch { _ => return [] }
+    if !resp.is_ok() { return [] }
+    let text = resp.text() catch { _ => return [] }
+    let cursor = std.json.Cursor.new(std.bytes.of_str(text.clone()).view_of())
+    let ids: Vec<str> = []
+    let messages = try { cursor.get_field("messages".clone())? } catch { _ => .None }
+    if messages is .Some(msgs) {
+        let c = msgs
+        loop {
+            let elem = try { c.next_elem()? } catch { _ => break }
+            let m = match elem { .Some(e) => e, .None => break }
+            let id = try { m.opt_str("id".clone())? } catch { _ => .None } ?? ""
+            if !id.is_empty() { ids.push(id) }
+        }
+    }
+    ids
+}
+
+pub fn gmail_send(token: str, account: Account, to: str, cc: str, bcc: str, subject: str, body: str, attachments: Vec<Attachment>) -> bool needs { http.Client, std.sys.Clock } {
+    let mid = "<${account.id}.${now_ms()}@emc2.local>"
+    let mime = build_mime(account.address.clone(), to, cc, bcc, subject, body, attachments, now_ms(), mid)
+    let raw = std.enc.base64_str(std.bytes.of_str(mime.clone()).view_of(), std.enc.Base64.UrlNoPad)
+    let json = "{\"raw\":${json_q(raw)}}"
+    let req = http.ClientRequest.post("https://gmail.googleapis.com/gmail/v1/users/me/messages/send".clone()).with_bearer(token.clone()) catch { _ => return false }
+    let resp = http.Client.execute(req.with_json_body(json)) catch { _ => return false }
+    resp.is_ok()
+}
+
+pub fn gmail_modify(token: str, id: str, add: Vec<str>, remove: Vec<str>) -> bool needs { http.Client } {
+    let json = "{\"addLabelIds\":${std.json.encode(add)},\"removeLabelIds\":${std.json.encode(remove)}}"
+    let req = http.ClientRequest.post("https://gmail.googleapis.com/gmail/v1/users/me/messages/${id}/modify".clone()).with_bearer(token.clone()) catch { _ => return false }
+    let resp = http.Client.execute(req.with_json_body(json)) catch { _ => return false }
+    resp.is_ok()
+}
+
+pub fn graph_list_messages(token: str, limit: u64, accountId: str, ws: Workspace) -> Vec<Message> needs { http.Client, std.sys.Clock } {
+    let url = "https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages?$$top=${limit}&$$orderby=receivedDateTime%20desc&$$select=id,internetMessageId,subject,receivedDateTime,isRead,from,toRecipients,ccRecipients,bodyPreview,body,hasAttachments"
+    let req = http.ClientRequest.get(url.clone()).with_bearer(token.clone()) catch { _ => return [] }
+    let resp = http.Client.execute(req) catch { _ => return [] }
+    if !resp.is_ok() { return [] }
+    let text = resp.text() catch { _ => return [] }
+    let cursor = std.json.Cursor.new(std.bytes.of_str(text.clone()).view_of())
+    let out: Vec<Message> = []
+    let values = try { cursor.field("value".clone())? } catch { _ => return out }
+    let c = values
+    loop {
+        let elem = try { c.next_elem()? } catch { _ => break }
+        let item = match elem { .Some(e) => e, .None => break }
+        let id = try { item.opt_str("id".clone())? } catch { _ => .None } ?? ""
+        let subject = try { item.opt_str("subject".clone())? } catch { _ => .None } ?? ""
+        let preview = try { item.opt_str("bodyPreview".clone())? } catch { _ => .None } ?? ""
+        let read = try { item.opt_bool("isRead".clone())? } catch { _ => .None } ?? false
+        let received = try { item.opt_str("receivedDateTime".clone())? } catch { _ => .None } ?? ""
+        let parsed_ms = std.time.parse_rfc3339(received.clone()) catch { _ => std.time.Timestamp { ns: now_ms() * 1000000i64 } }
+        let from = try { item.field("from".clone())? } catch { _ => std.json.Cursor.new([]) }
+        let addr_obj = try { from.field("emailAddress".clone())? } catch { _ => std.json.Cursor.new([]) }
+        let fromName = try { addr_obj.opt_str("name".clone())? } catch { _ => .None } ?? ""
+        let fromEmail = try { addr_obj.opt_str("address".clone())? } catch { _ => .None } ?? ""
+        let body_obj = try { item.field("body".clone())? } catch { _ => std.json.Cursor.new([]) }
+        let content = try { body_obj.opt_str("content".clone())? } catch { _ => .None } ?? ""
+        let content_type = ascii_lower((try { body_obj.opt_str("contentType".clone())? } catch { _ => .None }) ?? "")
+        let msg = Message {
+            id: "graph_${id}",
+            accountId: accountId.clone(),
+            threadId: id.clone(),
+            direction: "received",
+            mailbox: "inbox",
+            fromName, fromEmail,
+            subject,
+            snippet: preview,
+            body: if content_type == "html" { analyze_html(content.clone()).text } else { content.clone() },
+            html: if content_type == "html" { content.clone() } else { "" },
+            date: parsed_ms.ns / 1000000i64,
+            read,
+            messageId: (try { item.opt_str("internetMessageId".clone())? } catch { _ => .None }) ?? "",
+        }
+        out.push(sort_message(ws.clone(), msg))
+    }
+    out
+}
+
+pub fn graph_send(token: str, account: Account, to: str, cc: str, bcc: str, subject: str, body: str) -> bool needs { http.Client } {
+    let to_list = graph_recipients(to)
+    let cc_list = graph_recipients(cc)
+    let bcc_list = graph_recipients(bcc)
+    let json = "{\"message\":{\"subject\":${json_q(subject)},\"body\":{\"contentType\":\"Text\",\"content\":${json_q(body)}},\"toRecipients\":${to_list},\"ccRecipients\":${cc_list},\"bccRecipients\":${bcc_list}},\"saveToSentItems\":true}"
+    let req = http.ClientRequest.post("https://graph.microsoft.com/v1.0/me/sendMail".clone()).with_bearer(token.clone()) catch { _ => return false }
+    let resp = http.Client.execute(req.with_json_body(json)) catch { _ => return false }
+    resp.is_ok()
+}
+
+priv fn graph_recipients(list: str) -> str {
+    let out = ""
+    for part in list.split(",") {
+        let addr = extract_address(part.clone())
+        if addr.is_empty() { continue }
+        if out.len() > 0u64 { out.push(",") }
+        out.push("{\"emailAddress\":{\"address\":${json_q(addr)}}}")
+    }
+    "[${out}]"
+}
+
+pub fn sync_account_oauth(mut ws: Workspace, accountId: str, limit: u64) -> ImapSyncReport needs { http.Client, std.sys.Clock } {
+    let report = ImapSyncReport {}
+    let account = match ws.find_account_index(accountId.clone()) {
+        .Some(i) => ws.accounts[i].clone()
+        .None => { report.error = "Account not found".clone(); return report }
+    }
+    let fresh = ensure_oauth_token(mut ws.clone(), accountId.clone()) catch { _ => { report.error = "OAuth token is not available".clone(); return report } }
+    let provider = oauth_provider(fresh.oauthProvider.clone())
+    let fetched: Vec<Message> = if provider == "google" {
+        let ids = gmail_list_ids(fresh.oauthAccess.clone(), "".clone(), limit)
+        let out: Vec<Message> = []
+        for id in ids {
+            if gmail_fetch_message(fresh.oauthAccess.clone(), id.clone(), accountId.clone(), ws.clone()) is .Some(m) { out.push(m) }
+        }
+        out
+    } else if provider == "microsoft" {
+        graph_list_messages(fresh.oauthAccess.clone(), limit, accountId.clone(), ws.clone())
+    } else { [] }
+    for m in fetched {
+        report.fetched += 1u64
+        let exists: Option<u64> = .None
+        for i in 0..ws.messages.len() {
+            if ws.messages[i].id == m.id { exists = .Some(i) }
+        }
+        if exists is .Some(i) {
+            ws.messages[i].read = m.read
+            ws.messages[i].body = m.body.clone()
+            if !m.html.is_empty() { ws.messages[i].html = m.html.clone() }
+            report.updated += 1u64
+        } else {
+            ws.messages.push(m.clone())
+            report.added += 1u64
+        }
+    }
+    if report.error.is_empty() { let _ = mark_account_ok(mut ws, accountId, now_ms()); }
+    report
+}

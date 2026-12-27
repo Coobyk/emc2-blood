@@ -95,10 +95,18 @@ priv fn sub_list(ws: emc2.Workspace, p: ParsedArgs, nowMs: i64) needs { std.sys.
     out("${count} message(s)")
 }
 
-priv fn sub_search(ws: emc2.Workspace, p: ParsedArgs, nowMs: i64) needs { std.sys.Host } fails { emc2.SearchError, std.sys.IoError } {
+priv fn sub_search(mut ws: emc2.Workspace, p: ParsedArgs, nowMs: i64, profile: Option<str>) needs { std.sys.Host, http.Client } fails { emc2.SearchError, emc2.StoreError, std.sys.IoError } {
     if p.positional.len() == 0u64 { return err("usage: emc2 search QUERY") }
     let query = p.positional[0].clone()
     let syntax = flag(p.clone(), "--syntax") ?? "app"
+    if has(p.clone(), "--remote") {
+        let account = flag(p.clone(), "--account") ?? ""
+        if !account.is_empty() {
+            let added = emc2.remote_search(mut ws, account.clone(), query.clone(), 25u64, 15000u64)
+            save(profile.clone(), ws.clone())?
+            out("remote search added ${added} message(s)")
+        }
+    }
     let matched: Vec<emc2.Message> = []
     let typos = false
     if syntax == "plain" {
@@ -167,10 +175,71 @@ priv fn sub_status(ws: emc2.Workspace, p: ParsedArgs) needs { std.sys.Host } fai
     out("Drafts: ${ws.drafts.len()}, pending outbox: ${pending}")
 }
 
-priv fn sub_accounts(ws: emc2.Workspace, p: ParsedArgs) needs { std.sys.Host } fails { std.sys.IoError } {
+priv fn sub_accounts(mut ws: emc2.Workspace, p: ParsedArgs, profile: Option<str>) needs { std.sys.Host, http.Client } fails { emc2.StoreError, std.sys.IoError } {
+    if flag(p.clone(), "--add") is .Some(address) {
+        let provider = flag(p.clone(), "--provider") ?? "imap"
+        let name = flag(p.clone(), "--name") ?? ""
+        let new_acc = emc2.Account {
+            address: address.clone(),
+            name,
+            provider: provider.clone(),
+            incomingHost: flag(p.clone(), "--host") ?? "",
+            incomingPort: emc2.parse_u64_or(flag(p.clone(), "--port") ?? "993", 993u64).to_u16(),
+            outgoingHost: flag(p.clone(), "--outgoing-host") ?? "",
+            outgoingPort: emc2.parse_u64_or(flag(p.clone(), "--outgoing-port") ?? "465", 465u64).to_u16(),
+            username: flag(p.clone(), "--user") ?? "",
+            password: flag(p.clone(), "--password") ?? "",
+            color: ws.accounts.len().to_u8(),
+        }
+        if !emc2.valid_email(address.clone()) { return err("emc2: invalid account address") }
+        let saved = emc2.add_account(mut ws, mut new_acc, now())
+        save(profile, ws)?
+        out("account ${saved.id} added")
+        return ()
+    }
+    if flag(p.clone(), "--rename") is .Some(id) {
+        let name = flag(p.clone(), "--name") ?? ""
+        if emc2.rename_account(mut ws, id.clone(), name.clone()) { save(profile, ws)?; out("renamed ${id}") } else { err("emc2: account not found") }
+        return ()
+    }
+    if flag(p.clone(), "--remove") is .Some(id) {
+        if emc2.remove_account(mut ws, id.clone()) { save(profile, ws)?; out("removed ${id}") } else { err("emc2: account not found") }
+        return ()
+    }
+    if flag(p.clone(), "--unify") is .Some(id) {
+        let value = (flag(p.clone(), "--value") ?? "true") == "true"
+        if emc2.set_account_unified(mut ws, id.clone(), value) { save(profile, ws)?; out("unified ${id}=${value}") } else { err("emc2: account not found") }
+        return ()
+    }
+    if flag(p.clone(), "--oauth-start") is .Some(provider) {
+        let redirect = flag(p.clone(), "--redirect") ?? "http://127.0.0.1:3333/callback"
+        let state = "emc2_${now()}"
+        let (client_id, _secret) = if emc2.oauth_provider(provider.clone()) == "google" { (ws.settings.googleClientId.clone(), ws.settings.googleClientSecret.clone()) } else { (ws.settings.microsoftClientId.clone(), ws.settings.microsoftClientSecret.clone()) }
+        out(emc2.oauth_auth_url(provider.clone(), client_id, redirect, state))
+        return ()
+    }
+    if flag(p.clone(), "--oauth-code") is .Some(code) {
+        let provider = flag(p.clone(), "--provider") ?? "gmail"
+        let redirect = flag(p.clone(), "--redirect") ?? "http://127.0.0.1:3333/callback"
+        let account = flag(p.clone(), "--account") ?? ""
+        let (client_id, client_secret) = if emc2.oauth_provider(provider.clone()) == "google" { (ws.settings.googleClientId.clone(), ws.settings.googleClientSecret.clone()) } else { (ws.settings.microsoftClientId.clone(), ws.settings.microsoftClientSecret.clone()) }
+        let token = emc2.oauth_exchange_code(provider.clone(), client_id, client_secret, code.clone(), redirect, account.clone()) catch {
+            _ => { err("emc2: OAuth code exchange failed"); return () }
+        }
+        if ws.find_account_index(account.clone()) is .Some(i) {
+            ws.accounts[i].oauthProvider = provider.clone()
+            ws.accounts[i].oauthAccess = token.accessToken.clone()
+            ws.accounts[i].oauthRefresh = token.refreshToken.clone()
+            ws.accounts[i].oauthExpires = token.expiresAt
+            ws.accounts[i].connected = true
+            save(profile, ws)?
+            out("oauth connected for ${account}")
+        } else { err("emc2: account not found") }
+        return ()
+    }
     if has(p.clone(), "--json") { return print_json(std.json.encode(ws.accounts)) }
     for a in ws.accounts {
-        out("${a.id}  ${a.name}  <${a.address}>  unread=${ws.unread_count(a.id.clone())}")
+        out("${a.id}  ${a.name}  <${a.address}>  kind=${emc2.account_kind(a.clone())}  unread=${ws.unread_count(a.id.clone())}  connected=${a.connected}")
     }
 }
 
@@ -238,7 +307,7 @@ priv fn action_sub(mut ws: emc2.Workspace, p: ParsedArgs, profile: Option<str>, 
     out("ok")
 }
 
-priv fn sub_compose(mut ws: emc2.Workspace, p: ParsedArgs, profile: Option<str>) needs { std.sys.Host } fails { emc2.StoreError, std.sys.IoError } {
+priv fn sub_compose(mut ws: emc2.Workspace, p: ParsedArgs, profile: Option<str>) needs { std.sys.Host, http.Client } fails { emc2.StoreError, std.sys.IoError } {
     let to = flag(p.clone(), "--to") ?? ""
     let cc = flag(p.clone(), "--cc") ?? ""
     let bcc = flag(p.clone(), "--bcc") ?? ""
@@ -250,8 +319,15 @@ priv fn sub_compose(mut ws: emc2.Workspace, p: ParsedArgs, profile: Option<str>)
     if !emc2.valid_recipients(to.clone(), cc.clone(), bcc.clone()) { return err("emc2: invalid recipient") }
     if subject.trim().is_empty() { return err("emc2: subject is required") }
     if ws.find_account(account.clone()) is .None { return err("emc2: unknown account") }
+    let attachments: Vec<emc2.Attachment> = []
+    if flag(p.clone(), "--attach") is .Some(path) {
+        let data = std.sys.Fs.read(path.clone()) catch { _ => return err("emc2: could not read attachment") }
+        let name = path.split("/")[path.split("/").len() - 1u64].clone()
+        attachments.push(emc2.Attachment { filename: name, size: data.len(), data })
+    }
+    if emc2.attachments_over_limit(attachments.clone()) { return err("emc2: attachment limit exceeded") }
     let full_body = if body.is_empty() { ws.signature_for(account.clone()) } else { "${body}\n\n${ws.signature_for(account.clone())}" }
-    let draft = emc2.Draft { accountId: account, to, cc, bcc, subject, body: full_body, updatedAt: now() }
+    let draft = emc2.Draft { accountId: account, to, cc, bcc, subject, body: full_body, attachments, updatedAt: now() }
     let saved = emc2.save_draft(mut ws, mut draft, now())
     if has(p.clone(), "--send") {
         let delay = emc2.parse_u64_or(flag(p.clone(), "--delay") ?? "0", 0u64)
@@ -260,6 +336,25 @@ priv fn sub_compose(mut ws: emc2.Workspace, p: ParsedArgs, profile: Option<str>)
             Option.Some(ts.ns / 1000000i64)
         } else { Option.None }
         let item = emc2.enqueue(mut ws, saved.clone(), delay, schedule, now())
+        if item.status == "delivered" {
+            // undoDelay was 0 so enqueue delivered locally; replace with provider delivery if configured.
+        } else {
+            let delivery = emc2.send_via_provider(mut ws, item.clone())
+            if delivery.sent {
+                let _ = emc2.submit(mut ws, item.id.clone(), now())
+                save(profile, ws)?
+                out("sent via ${delivery.provider}: ${item.id}")
+                return ()
+            } else if delivery.provider == "" || delivery.provider == "local" {
+                save(profile, ws)?
+                out("queued ${item.id} status=${item.status}")
+                return ()
+            } else {
+                save(profile, ws)?
+                out("queued ${item.id} status=${item.status} provider_error=${delivery.error}")
+                return ()
+            }
+        }
         save(profile, ws)?
         out("queued ${item.id} status=${item.status}")
         return ()
@@ -268,7 +363,7 @@ priv fn sub_compose(mut ws: emc2.Workspace, p: ParsedArgs, profile: Option<str>)
     out("draft ${saved.id} saved")
 }
 
-priv fn sub_outbox(mut ws: emc2.Workspace, p: ParsedArgs, profile: Option<str>) needs { std.sys.Host } fails { emc2.StoreError, std.sys.IoError } {
+priv fn sub_outbox(mut ws: emc2.Workspace, p: ParsedArgs, profile: Option<str>) needs { std.sys.Host, http.Client } fails { emc2.StoreError, std.sys.IoError } {
     if flag(p.clone(), "--submit") is .Some(id) {
         if emc2.submit(mut ws, id.clone(), now()) { save(profile, ws)?; out("submitted ${id}") } else { err("emc2: cannot submit ${id}") }
         return ()
@@ -281,7 +376,13 @@ priv fn sub_outbox(mut ws: emc2.Workspace, p: ParsedArgs, profile: Option<str>) 
         if emc2.undo_send(mut ws, id.clone(), now()) { save(profile, ws)?; out("undone ${id}") } else { err("emc2: undo window closed") }
         return ()
     }
-    emc2.tick(mut ws, now()) 
+    if has(p.clone(), "--deliver") {
+        let delivered = emc2.deliver_outbox(mut ws)
+        save(profile, ws)?
+        out("delivered ${delivered}")
+        return ()
+    }
+    emc2.tick(mut ws, now())
     save(profile, ws)?
     if has(p.clone(), "--json") { return print_json(std.json.encode(ws.outbox)) }
     for item in ws.outbox {
@@ -316,6 +417,21 @@ priv fn sub_contacts(mut ws: emc2.Workspace, p: ParsedArgs, profile: Option<str>
         let saved = emc2.add_contact(mut ws, mut contact, now())
         save(profile, ws)?
         out("contact ${saved.id} saved")
+        return ()
+    }
+    if flag(p.clone(), "--edit") is .Some(id) {
+        if ws.find_contact(id.clone()) is .Some(existing) {
+            let spec = flag(p.clone(), "--set") ?? ""
+            let parts = spec.split(":")
+            if parts.len() < 2u64 { return err("emc2: usage: --edit ID --set name:email") }
+            let c = existing
+            c.name = parts[0].trim().clone()
+            c.email = parts[1].trim().clone()
+            if !emc2.valid_email(c.email.clone()) { return err("emc2: invalid email") }
+            let _ = emc2.add_contact(mut ws, mut c, now())
+            save(profile, ws)?
+            out("contact ${id} updated")
+        } else { err("emc2: contact not found") }
         return ()
     }
     if flag(p.clone(), "--delete") is .Some(id) {
@@ -476,16 +592,288 @@ priv fn sub_backup(mut ws: emc2.Workspace, p: ParsedArgs, profile: Option<str>, 
     }
 }
 
-priv fn sub_sync(mut ws: emc2.Workspace, profile: Option<str>) needs { std.sys.Host } fails { emc2.StoreError, std.sys.IoError } {
-    let released = emc2.release_snoozes(mut ws, now())
-    let sent = emc2.tick(mut ws, now())
-    let sorted = emc2.apply_sorting(mut ws)
-    ws.lastSync = now()
+priv fn sub_sync(mut ws: emc2.Workspace, p: ParsedArgs, profile: Option<str>) needs { std.sys.Host, http.Client } fails { emc2.StoreError, std.sys.IoError } {
+    let only = flag(p.clone(), "--account") ?? ""
+    let outcome = emc2.sync_all(mut ws, only.clone(), 50u64, 15000u64)
     save(profile, ws)?
-    out("release_snoozes=${released} submit=${sent} resorted=${sorted}")
+    out("added=${outcome.added} updated=${outcome.updated} errors=${outcome.errors.len()}")
+    for e in outcome.errors { err("  ${e}") }
 }
 
-pub fn run(args: Vec<str>) -> u8 needs { std.sys.Host } fails { emc2.StoreError, emc2.SearchError, emc2.BackupError, std.os.Errno, std.sys.IoError, std.Malformed } {
+priv fn sub_sessions(mut ws: emc2.Workspace, p: ParsedArgs, profile: Option<str>) needs { std.sys.Host } fails { emc2.StoreError, std.sys.IoError } {
+    if flag(p.clone(), "--add") is .Some(title) {
+        let date = flag(p.clone(), "--date") ?? emc2.date_of_ms(now())
+        let start = emc2.parse_hhmm_text(flag(p.clone(), "--start") ?? "09:00")
+        let end = emc2.parse_hhmm_text(flag(p.clone(), "--end") ?? "10:00")
+        let s = emc2.WorkSession { title: title.clone(), date: date.clone(), startMin: start, endMin: end, accountId: flag(p.clone(), "--account") ?? (if ws.accounts.len() > 0u64 { ws.accounts[0].id.clone() } else { "" }), taskId: flag(p.clone(), "--task") ?? "", sourceMessageId: flag(p.clone(), "--source") ?? "" }
+        let saved = emc2.add_work_session(mut ws, mut s, now()) catch { e => { err("emc2: session rejected"); return () } }
+        save(profile, ws)?
+        out("session ${saved.id} saved")
+        return ()
+    }
+    if flag(p.clone(), "--finish") is .Some(id) {
+        if emc2.finish_session(mut ws, id.clone(), now()) { save(profile, ws)?; out("finished ${id}") } else { err("emc2: session not found") }
+        return ()
+    }
+    if flag(p.clone(), "--remove") is .Some(id) {
+        if emc2.remove_session(mut ws, id.clone(), now()) { save(profile, ws)?; out("removed ${id}") } else { err("emc2: session not found") }
+        return ()
+    }
+    let date = flag(p.clone(), "--date") ?? ""
+    if has(p.clone(), "--json") {
+        let list = if date.is_empty() { ws.workSessions.clone() } else { emc2.sessions_for_date(ws.clone(), date.clone()) }
+        return print_json(std.json.encode(list))
+    }
+    if date.is_empty() {
+        for s in ws.workSessions { out("${s.id}  ${s.date}  ${emc2.session_time_label(s.clone())}  ${s.state}  ${s.title}") }
+    } else {
+        for s in emc2.sessions_for_date(ws.clone(), date.clone()) { out("${s.id}  ${emc2.session_time_label(s.clone())}  ${s.state}  ${s.title}") }
+    }
+}
+
+priv fn sub_reminders(mut ws: emc2.Workspace, p: ParsedArgs, profile: Option<str>) needs { std.sys.Host } fails { emc2.StoreError, std.sys.IoError } {
+    if flag(p.clone(), "--add") is .Some(messageId) {
+        let account = flag(p.clone(), "--account") ?? ""
+        let due = flag(p.clone(), "--due") ?? emc2.reminder_date_from(ws.clone(), now())
+        let r = emc2.add_reply_reminder(mut ws, messageId, account, due, flag(p.clone(), "--note") ?? "", now())
+        save(profile, ws)?
+        out("reminder ${r.id} due ${r.dueDate}")
+        return ()
+    }
+    if flag(p.clone(), "--done") is .Some(id) {
+        if emc2.complete_reminder(mut ws, id.clone()) { save(profile, ws)?; out("done") } else { err("emc2: reminder not found") }
+        return ()
+    }
+    if flag(p.clone(), "--delete") is .Some(id) {
+        if emc2.delete_reminder(mut ws, id.clone()) { save(profile, ws)?; out("deleted") } else { err("emc2: reminder not found") }
+        return ()
+    }
+    if flag(p.clone(), "--snooze") is .Some(id) {
+        let due = flag(p.clone(), "--due") ?? emc2.date_of_ms(now() + 3i64 * 86400000i64)
+        if emc2.snooze_reminder(mut ws, id.clone(), due.clone()) { save(profile, ws)?; out("snoozed until ${due}") } else { err("emc2: reminder not found") }
+        return ()
+    }
+    if has(p.clone(), "--json") { return print_json(std.json.encode(ws.reminders)) }
+    let due = emc2.due_reminders(ws.clone(), emc2.date_of_ms(now()))
+    for r in ws.reminders {
+        let mark = if r.done { "done" } else if emc2.due_reminders(ws.clone(), emc2.date_of_ms(now())).len() > 0u64 && r.dueDate <= emc2.date_of_ms(now()) { "DUE" } else { "open" }
+        out("${r.id}  ${mark}  due=${r.dueDate}  msg=${r.messageId}  ${r.note}")
+    }
+}
+
+priv fn sub_themes(mut ws: emc2.Workspace, p: ParsedArgs, profile: Option<str>) needs { std.sys.Host } fails { emc2.StoreError, std.sys.IoError } {
+    if flag(p.clone(), "--import") is .Some(path) {
+        let text = std.sys.Fs.read_text(path.clone()) catch { _ => return err("emc2: could not read theme file") }
+        if emc2.import_theme(mut ws, text) is .Some(theme) { save(profile, ws)?; out("theme ${theme.id} imported") } else { err("emc2: invalid theme JSON") }
+        return ()
+    }
+    if flag(p.clone(), "--export") is .Some(id) {
+        if ws.find_custom_theme(id.clone()) is .Some(theme) {
+            let text = emc2.theme_to_json(theme)
+            std.sys.Fs.write(flag(p.clone(), "--file") ?? "/tmp/emc2-theme.json", std.bytes.of_str(text)) catch { _ => return err("emc2: could not write theme file") }
+            out("exported ${id}")
+        } else { err("emc2: theme not found") }
+        return ()
+    }
+    if flag(p.clone(), "--select") is .Some(id) {
+        if emc2.select_theme(mut ws, id.clone()) { save(profile, ws)?; out("selected ${id}") } else { err("emc2: theme not found") }
+        return ()
+    }
+    if flag(p.clone(), "--delete") is .Some(id) {
+        if emc2.delete_custom_theme(mut ws, id.clone()) { save(profile, ws)?; out("deleted") } else { err("emc2: theme not found") }
+        return ()
+    }
+    if has(p.clone(), "--json") { return print_json(std.json.encode(ws.customThemes)) }
+    out("active=${ws.settings.activeTheme}")
+    for t in ws.customThemes { out("${t.id}  ${t.name}") }
+}
+
+priv fn sub_autolabels(mut ws: emc2.Workspace, p: ParsedArgs, profile: Option<str>) needs { std.sys.Host } fails { emc2.StoreError, std.sys.IoError } {
+    if flag(p.clone(), "--add") is .Some(name) {
+        let query = flag(p.clone(), "--query") ?? ""
+        if query.is_empty() { return err("emc2: --query is required") }
+        let account = flag(p.clone(), "--account") ?? (if ws.accounts.len() > 0u64 { ws.accounts[0].id.clone() } else { "" })
+        let label = flag(p.clone(), "--label") ?? ""
+        let tab = flag(p.clone(), "--tab") ?? ""
+        if has(p.clone(), "--preview") {
+            let matches = emc2.preview_auto_label(ws.clone(), account.clone(), query.clone(), 10u64)
+            for m in matches { out("  ${m.id}  ${m.subject}  ${m.category}") }
+            return ()
+        }
+        let new_label = emc2.AutoLabel { accountId: account, name: name.clone(), query, label, tab, enabled: true }
+        let saved = emc2.save_auto_label(mut ws, mut new_label, has(p.clone(), "--apply"))
+        save(profile, ws)?
+        out("label ${saved.id} saved")
+        return ()
+    }
+    if flag(p.clone(), "--delete") is .Some(id) {
+        if emc2.delete_auto_label(mut ws, id.clone()) { save(profile, ws)?; out("deleted") } else { err("emc2: auto label not found") }
+        return ()
+    }
+    if flag(p.clone(), "--undo") is .Some(runId) {
+        let label = flag(p.clone(), "--label") ?? ""
+        let removed = emc2.undo_auto_label_run(mut ws, runId, label)
+        save(profile, ws)?
+        out("removed ${removed} label(s)")
+        return ()
+    }
+    if has(p.clone(), "--json") { return print_json(std.json.encode(ws.autoLabels)) }
+    for l in ws.autoLabels { out("${l.id}  ${l.name}  account=${l.accountId}  query=${l.query}  label=${l.label}  tab=${l.tab}") }
+}
+
+priv fn sub_projects(mut ws: emc2.Workspace, p: ParsedArgs, profile: Option<str>) needs { std.sys.Host } fails { emc2.StoreError, std.sys.IoError } {
+    if flag(p.clone(), "--add") is .Some(name) {
+        let ids: Vec<str> = []
+        if flag(p.clone(), "--messages") is .Some(list) { for part in list.split(",") { ids.push(part.trim().clone()) } }
+        let accounts: Vec<str> = []
+        let project = emc2.add_project(mut ws, name.clone(), ids, accounts)
+        save(profile, ws)?
+        out("project ${project.id} saved")
+        return ()
+    }
+    if flag(p.clone(), "--decision") is .Some(projectId) {
+        let text = flag(p.clone(), "--text") ?? ""
+        if text.is_empty() { return err("emc2: --text is required") }
+        let d = emc2.add_decision(mut ws, projectId.clone(), text, [], now())
+        save(profile, ws)?
+        out("decision ${d.id} saved")
+        return ()
+    }
+    if has(p.clone(), "--json") { return print_json(std.json.encode(ws.projects)) }
+    for project in ws.projects { out("${project.id}  ${project.name}  messages=${project.messageIds.len()}") }
+}
+
+priv fn sub_ai(mut ws: emc2.Workspace, p: ParsedArgs, profile: Option<str>) needs { std.sys.Host, http.Client } fails { emc2.StoreError, std.sys.IoError } {
+    let provider = flag(p.clone(), "--provider") ?? ws.settings.jevProvider.clone()
+    let key = flag(p.clone(), "--key") ?? ws.settings.jevKey.clone()
+    let endpoint = flag(p.clone(), "--endpoint") ?? ws.settings.jevEndpoint.clone()
+    let model = flag(p.clone(), "--model") ?? ws.settings.jevModel.clone()
+    if (flag(p.clone(), "--mode") ?? "") == "sort" || has(p.clone(), "--sort") {
+        let changed = emc2.apply_jev_sorting(mut ws, provider, key, endpoint, model) catch { _ => 0u64 }
+        save(profile, ws)?
+        out("ai sorted ${changed} message(s)")
+        return ()
+    }
+    if flag(p.clone(), "--message") is .Some(id) {
+        let m = match ws.find_message(id.clone()) { .Some(v) => v, .None => return err("emc2: message not found") }
+        if (flag(p.clone(), "--mode") ?? "") == "reply" || has(p.clone(), "--reply") {
+            let instruction = flag(p.clone(), "--instruction") ?? "Write a brief reply."
+            let ai_key = if ws.settings.aiKey.is_empty() { key.clone() } else { ws.settings.aiKey.clone() }
+            let ai_provider = if ws.settings.aiProvider.is_empty() { provider.clone() } else { ws.settings.aiProvider.clone() }
+            let ai_endpoint = if ws.settings.aiEndpoint.is_empty() { flag(p.clone(), "--endpoint") ?? (if ai_provider == "jev" { "" } else { emc2.openai_endpoint(ai_provider.clone()) }) } else { ws.settings.aiEndpoint.clone() }
+            let ai_model = if ws.settings.aiModel.is_empty() { emc2.openai_model(ai_provider.clone()) } else { ws.settings.aiModel.clone() }
+            let reply = emc2.prepare_reply(ws.clone(), m.clone(), instruction, ai_provider.clone(), ai_key.clone(), ai_endpoint, ai_model) catch { _ => return err("emc2: AI request failed") }
+            out(reply)
+            return ()
+        }
+        let cls = emc2.classify_with_jev(m.clone(), provider, key, endpoint, model) catch { _ => return err("emc2: Jev classification failed") }
+        out("category=${cls.category} important=${cls.important} relevance=${cls.relevance} reason=${cls.reason}")
+        return ()
+    }
+    err("emc2: ai needs --message ID [--reply|--sort]")
+}
+
+priv fn sub_mcp(mut ws: emc2.Workspace, p: ParsedArgs, profile: Option<str>) needs { std.sys.Host } fails { emc2.StoreError, std.sys.IoError } {
+    if has(p.clone(), "--token") {
+        let token = emc2.mcp_ensure_token(mut ws)
+        save(profile, ws)?
+        out(token)
+        return ()
+    }
+    if has(p.clone(), "--grants") {
+        if has(p.clone(), "--json") { return print_json(std.json.encode(ws.mcpGrants)) }
+        for g in ws.mcpGrants { out("${g.id}  ${g.name}  token=${g.token}  tools=${g.tools.len()}  accounts=${g.accountIds.len()}  enabled=${g.enabled}") }
+        return ()
+    }
+    if flag(p.clone(), "--grant") is .Some(name) {
+        let accounts: Vec<str> = []
+        if flag(p.clone(), "--accounts") is .Some(list) { for a in list.split(",") { accounts.push(a.trim().clone()) } }
+        let tools: Vec<str> = []
+        if flag(p.clone(), "--tools") is .Some(list) { for t in list.split(",") { tools.push(t.trim().clone()) } }
+        let grant = emc2.mcp_new_grant(mut ws, name.clone(), accounts, tools, now())
+        save(profile, ws)?
+        out("grant ${grant.id} token=${grant.token}")
+        return ()
+    }
+    if has(p.clone(), "--serve") {
+        let port = emc2.parse_u64_or(flag(p.clone(), "--port") ?? "${ws.settings.mcpPort}", 32145u64).to_u16()
+        if !ws.settings.mcpEnabled {
+            ws.settings.mcpEnabled = true
+            save(profile.clone(), ws.clone())?
+        }
+        let resolved = emc2.Profile.resolve(profile)
+        out("MCP listening on http://127.0.0.1:${port}/mcp")
+        let _ = emc2.serve_mcp(resolved, port, 1000000000u64, now()) catch { _ => 0u64 }
+        return ()
+    }
+    let token = emc2.mcp_ensure_token(mut ws)
+    save(profile, ws)?
+    out("mcp enabled=${ws.settings.mcpEnabled} token=${token} port=${ws.settings.mcpPort}")
+}
+
+priv fn sub_update(p: ParsedArgs) needs { std.sys.Host, http.Client } fails { std.sys.IoError } {
+    let repo = flag(p.clone(), "--repo") ?? "Coobyk/emc2-rs"
+    if flag(p.clone(), "--download") is .Some(url) {
+        let dest = flag(p.clone(), "--dest") ?? "emc2-update"
+        let sha = flag(p.clone(), "--sha") ?? ""
+        let ok = emc2.update_download(url.clone(), sha, dest.clone())
+        out("downloaded=${ok} dest=${dest}")
+        return ()
+    }
+    if flag(p.clone(), "--sha") is .Some(sha) && flag(p.clone(), "--file") is .Some(file) {
+        let bytes = std.sys.Fs.read(file.clone()) catch { _ => return err("emc2: could not read file") }
+        out("sha256 match=${emc2.verify_sha256(bytes.view_of(), sha.clone())}")
+        return ()
+    }
+    let info = emc2.check_for_updates("0.5.1".clone(), repo)
+    if !info.error.is_empty() { return err("emc2: ${info.error}") }
+    out("latest=${info.tag} available=${info.available} url=${info.url}")
+}
+
+priv fn sub_phone(mut ws: emc2.Workspace, p: ParsedArgs, profile: Option<str>) needs { std.sys.Host } fails { emc2.StoreError, std.sys.IoError } {
+    if has(p.clone(), "--pair") {
+        let code = emc2.new_pairing_code(mut ws)
+        ws.settings.phoneAccessEnabled = true
+        save(profile, ws)?
+        let port = ws.settings.phonePort
+        out("pair code=${code} url=http://<this-machine>:${port}/?code=${code}")
+        return ()
+    }
+    if has(p.clone(), "--serve") {
+        let port = emc2.parse_u64_or(flag(p.clone(), "--port") ?? "${ws.settings.phonePort}", 32146u64).to_u16()
+        let resolved = emc2.Profile.resolve(profile)
+        out("phone access listening on port ${port} (LAN/HTTP; use Tailscale or a reverse proxy for HTTPS)")
+        let _ = emc2.serve_phone(resolved, port, 1000000000u64) catch { _ => 0u64 }
+        return ()
+    }
+    out("enabled=${ws.settings.phoneAccessEnabled} code=${emc2.phone_pair_code(ws.clone())} port=${ws.settings.phonePort}")
+}
+
+priv fn sub_invite(mut ws: emc2.Workspace, p: ParsedArgs, profile: Option<str>) needs { std.sys.Host } fails { emc2.StoreError, std.sys.IoError } {
+    if flag(p.clone(), "--import") is .Some(messageId) {
+        let m = match ws.find_message(messageId.clone()) { .Some(v) => v, .None => return err("emc2: message not found") }
+        let account = if m.accountId.is_empty() { ws.accounts[0].id.clone() } else { m.accountId.clone() }
+        if emc2.import_invitation(mut ws, m.clone(), account, now()) is .Some(ev) {
+            save(profile, ws)?
+            out("invitation imported as event ${ev.id}")
+        } else { err("emc2: no invitation found") }
+        return ()
+    }
+    if flag(p.clone(), "--rsvp") is .Some(eventId) {
+        let response = flag(p.clone(), "--response") ?? "accept"
+        if ws.find_event(eventId.clone()) is .Some(ev) {
+            let account = flag(p.clone(), "--account") ?? (if ws.accounts.len() > 0u64 { ws.accounts[0].id.clone() } else { "" })
+            let draft = emc2.rsvp_draft(ws.clone(), ev.clone(), account, response, now())
+            let saved = emc2.save_draft(mut ws, mut draft, now())
+            save(profile, ws)?
+            out("rsvp draft ${saved.id} saved")
+        } else { err("emc2: event not found") }
+        return ()
+    }
+    err("emc2: invite --import MESSAGE_ID | --rsvp EVENT_ID --response accept|decline|tentative")
+}
+
+pub fn run(args: Vec<str>) -> u8 needs { std.sys.Host, http.Client } fails { emc2.StoreError, emc2.SearchError, emc2.BackupError, std.os.Errno, std.sys.IoError, std.Malformed } {
     let profile: Option<str> = .None
     let rest: Vec<str> = []
     let i: u64 = 0u64
@@ -500,7 +888,7 @@ pub fn run(args: Vec<str>) -> u8 needs { std.sys.Host } fails { emc2.StoreError,
     }
     if rest.len() == 0u64 {
         out("emc2 <command> [options]")
-        out("commands: help version status accounts list search read thread archive unarchive mark-read unread pin unpin snooze unsnooze handled unhandle move compose outbox contacts today calendar views settings export-backup import-backup sync")
+        out("commands: help version status accounts list search read thread archive unarchive mark-read unread pin unpin snooze unsnooze handled unhandle move compose outbox contacts today calendar views settings export-backup import-backup sync sessions reminders themes auto-labels projects ai mcp update phone invite commands")
         return 0u8
     }
     let cmd = rest[0].clone()
@@ -525,9 +913,9 @@ pub fn run(args: Vec<str>) -> u8 needs { std.sys.Host } fails { emc2.StoreError,
     let nowMs = now()
     match command {
         "status" => { sub_status(ws, p)?; 0u8 }
-        "accounts" => { sub_accounts(ws, p)?; 0u8 }
+        "accounts" => { sub_accounts(mut ws, p, profile)?; 0u8 }
         "list" => { sub_list(ws, p, nowMs)?; 0u8 }
-        "search" => { sub_search(ws, p, nowMs)?; 0u8 }
+        "search" => { sub_search(mut ws, p, nowMs, profile)?; 0u8 }
         "read" => { sub_read(ws, p, has(p.clone(), "--redact"))?; 0u8 }
         "thread" => { sub_thread(ws, p)?; 0u8 }
         "archive" | "unarchive" | "mark-read" | "unread" | "pin" | "unpin" | "unsnooze" | "handled" | "unhandle" | "snooze" | "move" => {
@@ -540,7 +928,17 @@ pub fn run(args: Vec<str>) -> u8 needs { std.sys.Host } fails { emc2.StoreError,
         "calendar" => { sub_calendar(mut ws, p, profile)?; 0u8 }
         "views" => { sub_views(mut ws, p, profile)?; 0u8 }
         "settings" => { sub_settings(mut ws, p, profile)?; 0u8 }
-        "sync" => { sub_sync(mut ws, profile)?; 0u8 }
+        "sync" => { sub_sync(mut ws, p, profile)?; 0u8 }
+        "sessions" => { sub_sessions(mut ws, p, profile)?; 0u8 }
+        "reminders" => { sub_reminders(mut ws, p, profile)?; 0u8 }
+        "themes" => { sub_themes(mut ws, p, profile)?; 0u8 }
+        "auto-labels" => { sub_autolabels(mut ws, p, profile)?; 0u8 }
+        "projects" => { sub_projects(mut ws, p, profile)?; 0u8 }
+        "ai" => { sub_ai(mut ws, p, profile)?; 0u8 }
+        "mcp" => { sub_mcp(mut ws, p, profile)?; 0u8 }
+        "update" => { sub_update(p)?; 0u8 }
+        "phone" => { sub_phone(mut ws, p, profile)?; 0u8 }
+        "invite" => { sub_invite(mut ws, p, profile)?; 0u8 }
         "commands" => {
             for c in emc2.commands() { out("${c.id}  ${c.label}  ${c.shortcut}") }
             0u8
@@ -553,7 +951,7 @@ pub fn run(args: Vec<str>) -> u8 needs { std.sys.Host } fails { emc2.StoreError,
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host } {
+    provide { http.Client.Host } {
         let args = std.os.args()
         try { run(args)? } catch {
             std.sys.IoError { .. } => { let _ = std.sys.Stdio.eprintln("emc2: i/o error"); 1u8 }

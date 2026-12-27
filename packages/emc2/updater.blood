@@ -1,0 +1,62 @@
+namespace emc2
+
+pub struct UpdateInfo {
+    pub available: bool = false
+    pub tag: str = ""
+    pub url: str = ""
+    pub body: str = ""
+    pub error: str = "",
+}
+
+pub fn parse_version(v: str) -> (u64, u64, u64) {
+    let clean = v.trim().replace("v", "")
+    let dash = try { clean.find("-")? } catch { _ => clean.len() }
+    let core = clean[0u64..dash].clone()
+    let parts = core.split(".")
+    let a = if parts.len() > 0u64 { std.num.parse_u64(parts[0].clone()) catch { _ => 0u64 } } else { 0u64 }
+    let b = if parts.len() > 1u64 { std.num.parse_u64(parts[1].clone()) catch { _ => 0u64 } } else { 0u64 }
+    let c = if parts.len() > 2u64 { std.num.parse_u64(parts[2].clone()) catch { _ => 0u64 } } else { 0u64 }
+    (a, b, c)
+}
+
+pub fn version_newer(candidate: str, current: str) -> bool {
+    let c = parse_version(candidate.clone())
+    let b = parse_version(current.clone())
+    if c.0 != b.0 { return c.0 > b.0 }
+    if c.1 != b.1 { return c.1 > b.1 }
+    c.2 > b.2
+}
+
+pub fn check_for_updates(currentVersion: str, repo: str) -> UpdateInfo needs { http.Client } {
+    let info = UpdateInfo {}
+    let url = "https://api.github.com/repos/${repo}/releases/latest"
+    let req = http.ClientRequest.get(url.clone()).with_header("User-Agent".clone(), "emc2-blood".clone()) catch { _ => { info.error = "Could not build update request".clone(); return info } }
+    let resp = http.Client.execute(req) catch { _ => { info.error = "Could not check for updates".clone(); return info } }
+    if !resp.is_ok() { info.error = "Update check returned HTTP ${resp.status}"; return info }
+    let text = resp.text() catch { _ => { info.error = "Update response was not text".clone(); return info } }
+    let cursor = std.json.Cursor.new(std.bytes.of_str(text.clone()).view_of())
+    let tag = (try { cursor.opt_str("tag_name".clone())? } catch { _ => .None }) ?? ""
+    let link = (try { cursor.opt_str("html_url".clone())? } catch { _ => .None }) ?? ""
+    let body = (try { cursor.opt_str("body".clone())? } catch { _ => .None }) ?? ""
+    info.tag = tag.clone()
+    info.url = link
+    info.body = body
+    info.available = version_newer(tag.clone(), currentVersion.clone())
+    info
+}
+
+pub fn verify_sha256(bytes: [u8], expected: str) -> bool {
+    let sum = std.crypto.sha256(bytes)
+    let actual = std.enc.hex_str(sum[0..32])
+    ascii_lower(actual.clone()) == ascii_lower(expected.trim().clone())
+}
+
+pub fn update_download(url: str, sha256: str, dest: str) -> bool needs { http.Client, std.sys.Fs } {
+    let req = http.ClientRequest.get(url.clone()).with_header("User-Agent".clone(), "emc2-blood".clone()) catch { _ => return false }
+    let resp = http.Client.execute(req) catch { _ => return false }
+    if !resp.is_ok() { return false }
+    let bytes = resp.body.clone()
+    if !sha256.is_empty() && !verify_sha256(bytes.view_of(), sha256.clone()) { return false }
+    std.sys.Fs.write(dest.clone(), bytes) catch { _ => return false }
+    true
+}

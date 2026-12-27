@@ -1,0 +1,107 @@
+namespace emc2
+
+pub struct SyncOutcome {
+    pub added: u64 = 0u64,
+    pub updated: u64 = 0u64,
+    pub errors: Vec<str> = [],
+}
+
+pub fn account_kind(a: Account) -> str {
+    let provider = oauth_provider(a.oauthProvider.clone())
+    if provider == "google" { return "google".clone() }
+    if provider == "microsoft" { return "microsoft".clone() }
+    if account_has_imap(a.clone()) { return "imap".clone() }
+    "local".clone()
+}
+
+pub fn sync_account(mut ws: Workspace, accountId: str, limit: u64, timeout_ms: u64) -> ImapSyncReport needs { std.sys.Host, http.Client } {
+    let account = match ws.find_account(accountId.clone()) { .Some(a) => a, .None => { let r = ImapSyncReport {}; r.error = "Account not found".clone(); return r } }
+    let kind = account_kind(account.clone())
+    if kind == "google" || kind == "microsoft" {
+        return sync_account_oauth(mut ws, accountId.clone(), limit)
+    }
+    if kind == "imap" {
+        let report = sync_account_imap(mut ws, accountId.clone(), limit, timeout_ms) catch { _ => { let r = ImapSyncReport {}; r.error = "IMAP sync failed".clone(); return r } }
+        return report
+    }
+    let r = ImapSyncReport {}
+    r
+}
+
+pub fn sync_all(mut ws: Workspace, onlyAccount: str, limit: u64, timeout_ms: u64) -> SyncOutcome needs { std.sys.Host, http.Client } {
+    let outcome = SyncOutcome {}
+    let accounts = ws.accounts.clone()
+    for a in accounts {
+        if !onlyAccount.is_empty() && a.id != onlyAccount { continue }
+        if account_kind(a.clone()) == "local" { continue }
+        let report = sync_account(mut ws, a.id.clone(), limit, timeout_ms)
+        outcome.added += report.added
+        outcome.updated += report.updated
+        if !report.error.is_empty() { outcome.errors.push(report.error.clone()) }
+    }
+    let _ = release_snoozes(mut ws, now_ms())
+    let _ = deliver_outbox(mut ws)
+    let _ = apply_sorting(mut ws)
+    outcome
+}
+
+pub struct DeliveryResult {
+    pub provider: str = ""
+    pub sent: bool = false,
+    pub error: str = "",
+}
+
+pub fn send_via_provider(mut ws: Workspace, item: OutboxItem) -> DeliveryResult needs { std.sys.Host, http.Client } {
+    let result = DeliveryResult {}
+    let account = match ws.find_account(item.accountId.clone()) { .Some(a) => a, .None => { result.error = "Account not found".clone(); return result } }
+    let kind = account_kind(account.clone())
+    result.provider = kind.clone()
+    if kind == "google" {
+        let fresh = ensure_oauth_token(mut ws, account.id.clone()) catch { _ => { result.error = "Google token unavailable".clone(); return result } }
+        let ok = gmail_send(fresh.oauthAccess.clone(), account.clone(), item.to.clone(), item.cc.clone(), item.bcc.clone(), item.subject.clone(), item.body.clone(), item.attachments.clone())
+        result.sent = ok
+        if !ok { result.error = "Gmail send failed".clone() }
+        return result
+    }
+    if kind == "microsoft" {
+        let fresh = ensure_oauth_token(mut ws, account.id.clone()) catch { _ => { result.error = "Microsoft token unavailable".clone(); return result } }
+        let ok = graph_send(fresh.oauthAccess.clone(), account.clone(), item.to.clone(), item.cc.clone(), item.bcc.clone(), item.subject.clone(), item.body.clone())
+        result.sent = ok
+        if !ok { result.error = "Microsoft send failed".clone() }
+        return result
+    }
+    if kind == "imap" {
+        let sent = send_smtp(account.clone(), item.to.clone(), item.cc.clone(), item.bcc.clone(), item.subject.clone(), item.body.clone(), item.attachments.clone(), 15000u64) catch { _ => { let r = SmtpResult {}; r.error = "SMTP connection failed".clone(); r } }
+        result.sent = sent.sent
+        result.error = sent.error.clone()
+        return result
+    }
+    result.error = "No provider configured".clone()
+    result
+}
+
+pub fn deliver_outbox(mut ws: Workspace) -> u64 needs { std.sys.Host, http.Client } {
+    let ids: Vec<str> = []
+    for item in ws.outbox { if item.status == "pending" || item.status == "scheduled" || item.status == "submitting" { ids.push(item.id.clone()) } }
+    let delivered: u64 = 0u64
+    for id in ids {
+        let found: Option<OutboxItem> = .None
+        for o in ws.outbox { if o.id == id { found = Option.Some(o.clone()) } }
+        let item = match found { .Some(v) => v, .None => continue }
+        if item.undoUntil is .Some(until) && until > now_ms() { continue }
+        let sent = send_via_provider(mut ws, item.clone())
+        if sent.sent || sent.provider == "local" || sent.error == "No provider configured" {
+            if submit(mut ws, id.clone(), now_ms()) { delivered += 1u64 }
+        }
+    }
+    delivered
+}
+
+pub fn account_oauth_provider(account: Account) -> str {
+    if !account.oauthProvider.is_empty() { return account.oauthProvider.clone() }
+    match account.provider.clone() {
+        "gmail" => "gmail".clone()
+        "outlook" | "microsoft" => "microsoft".clone()
+        _ => "".clone()
+    }
+}

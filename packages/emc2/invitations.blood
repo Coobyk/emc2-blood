@@ -1,0 +1,155 @@
+namespace emc2
+
+pub struct Invitation {
+    pub uid: str = ""
+    pub summary: str = ""
+    pub description: str = ""
+    pub location: str = ""
+    pub date: str = ""
+    pub allDay: bool = true
+    pub startMin: u32 = 0u32
+    pub endMin: u32 = 0u32
+    pub organizerName: str = ""
+    pub organizerEmail: str = ""
+    pub attendees: Vec<str> = []
+    pub method: str = "REQUEST"
+}
+
+pub fn extract_ics(text: str) -> Option<str> {
+    let upper = ascii_upper(text.clone())
+    let start = try { upper.find("BEGIN:VCALENDAR")? } catch { _ => return .None }
+    let end = try { upper.find_from("END:VCALENDAR", start)? } catch { _ => return .None }
+    .Some(text[start..end + 13u64].clone())
+}
+
+pub fn parse_ics_date(value: str) -> (str, bool, u32, u32) {
+    // Accepts YYYYMMDD and YYYYMMDDTHHMMSSZ.
+    let v = value.trim().clone()
+    if v.len() < 8u64 { return ("", true, 0u32, 0u32) }
+    let date = "${v[0u64..4u64]}-${v[4u64..6u64]}-${v[6u64..8u64]}".clone()
+    if v.len() >= 15u64 && v.byte(8u64) == 84u8 {
+        let hh = std.num.parse_u64(v[9u64..11u64].clone()) catch { _ => 0u64 }
+        let mm = std.num.parse_u64(v[11u64..13u64].clone()) catch { _ => 0u64 }
+        let ss = std.num.parse_u64(v[13u64..15u64].clone()) catch { _ => 0u64 }
+        return (date, false, (hh * 60u64 + mm).to_u32(), (hh * 60u64 + mm + 60u64).to_u32())
+    }
+    (date, true, 0u32, 0u32)
+}
+
+pub fn parse_ics(text: str) -> Vec<Invitation> {
+    let out: Vec<Invitation> = []
+    let ics = extract_ics(text.clone()) ?? text.clone()
+    let unfolded = ""
+    for line in ics.split("\n") {
+        let clean = line.trim_end().clone()
+        if clean.starts_with(" ") || clean.starts_with("\t") {
+            unfolded.push(clean.trim().clone())
+        } else {
+            unfolded.push("\n")
+            unfolded.push(clean)
+        }
+    }
+    let lines: Vec<str> = []
+    for piece in unfolded.split("\n") { if !piece.is_empty() { lines.push(piece.clone()) } }
+    let current = Invitation {}
+    let in_event = false
+    for line in lines {
+        let upper = ascii_upper(line.clone())
+        if upper == "BEGIN:VEVENT" {
+            current = Invitation {}
+            in_event = true
+        } else if upper == "END:VEVENT" {
+            if in_event && !current.date.is_empty() { out.push(current.clone()) }
+            in_event = false
+        } else if in_event {
+            if upper.starts_with("UID:") { current.uid = line[4u64..line.len()].trim().clone() }
+            else if upper.starts_with("SUMMARY:") { current.summary = line[8u64..line.len()].trim().clone() }
+            else if upper.starts_with("DESCRIPTION:") { current.description = line[12u64..line.len()].trim().clone() }
+            else if upper.starts_with("LOCATION:") { current.location = line[9u64..line.len()].trim().clone() }
+            else if upper.starts_with("METHOD:") { current.method = ascii_upper(line[7u64..line.len()].trim().clone()) }
+            else if upper.starts_with("DTSTART") {
+                let colon = try { line.rfind(":")? } catch { _ => 0u64 }
+                let parsed = parse_ics_date(line[colon + 1u64..line.len()].clone())
+                current.date = parsed.0
+                current.allDay = parsed.1
+                current.startMin = parsed.2
+                current.endMin = parsed.3
+            } else if upper.starts_with("DTEND") {
+                let colon = try { line.rfind(":")? } catch { _ => 0u64 }
+                let parsed = parse_ics_date(line[colon + 1u64..line.len()].clone())
+                if !parsed.1 { current.endMin = parsed.2 }
+            } else if upper.starts_with("ORGANIZER") {
+                let colon = try { line.rfind(":")? } catch { _ => 0u64 }
+                let p = parse_address(line[colon + 1u64..line.len()].clone())
+                current.organizerEmail = p.1
+                current.organizerName = p.0
+                if attr_value(line[0u64..colon].clone(), "CN".clone()) is .Some(cn) { current.organizerName = cn }
+            } else if upper.starts_with("ATTENDEE") {
+                let colon = try { line.rfind(":")? } catch { _ => 0u64 }
+                let addr = extract_address(line[colon + 1u64..line.len()].clone())
+                if !addr.is_empty() { current.attendees.push(addr) }
+            }
+        }
+    }
+    out
+}
+
+pub fn invitation_title(inv: Invitation) -> str {
+    if inv.summary.is_empty() { "Invitation".clone() } else { inv.summary.clone() }
+}
+
+pub fn invitation_to_event(ws: Workspace, inv: Invitation, accountId: str, sourceMessageId: str) -> CalendarEvent {
+    CalendarEvent {
+        title: invitation_title(inv.clone()),
+        date: inv.date.clone(),
+        allDay: inv.allDay,
+        startMin: inv.startMin,
+        endMin: if inv.allDay { 0u32 } else if inv.endMin <= inv.startMin { inv.startMin + 60u32 } else { inv.endMin },
+        notes: inv.description.clone(),
+        accountId: accountId.clone(),
+        sourceMessageId: sourceMessageId.clone(),
+        attendees: inv.attendees.clone(),
+        organizer: inv.organizerEmail.clone(),
+    }
+}
+
+pub fn import_invitation(mut ws: Workspace, m: Message, accountId: str, now: i64) -> Option<CalendarEvent> {
+    let text = if !m.body.is_empty() { m.body.clone() } else { m.html.clone() }
+    let ics = extract_ics(text) ?? return .None
+    let invs = parse_ics(ics)
+    if invs.len() == 0u64 { return .None }
+    let ev = invitation_to_event(ws.clone(), invs[0].clone(), accountId, m.id.clone())
+    let existing: Option<CalendarEvent> = .None
+    for e in ws.events { if e.sourceMessageId == m.id && e.title == ev.title { existing = .Some(e.clone()) } }
+    if existing is .Some(e) { return .Some(e) }
+    .Some(add_event(mut ws, mut ev.clone(), now))
+}
+
+pub fn rsvp_draft(ws: Workspace, ev: CalendarEvent, accountId: str, response: str, now: i64) -> Draft {
+    let organizer = if ev.organizer.is_empty() { "".clone() } else { ev.organizer.clone() }
+    let subject = match response {
+        "accept" => "Accepted: ${ev.title}"
+        "decline" => "Declined: ${ev.title}"
+        _ => "Tentative: ${ev.title}"
+    }
+    let body = match response {
+        "accept" => "I accept this invitation.\n\n${ev.title} on ${ev.date}.\n\n${ws.signature_for(accountId.clone())}"
+        "decline" => "I cannot attend this invitation.\n\n${ev.title} on ${ev.date}.\n\n${ws.signature_for(accountId.clone())}"
+        _ => "I am tentatively attending this invitation.\n\n${ev.title} on ${ev.date}.\n\n${ws.signature_for(accountId.clone())}"
+    }
+    Draft { accountId: accountId.clone(), to: organizer, subject, body, updatedAt: now }
+}
+
+pub fn build_ics(ev: CalendarEvent) -> str {
+    let compact = ev.date.clone().replace("-", "")
+    let start = if ev.allDay { "DTSTART;VALUE=DATE:${compact}" } else { "DTSTART:${compact}T${pad2(ev.startMin.to_u64() / 60u64)}${pad2(ev.startMin.to_u64() % 60u64)}00Z" }
+    let end = if ev.allDay { "" } else { "DTEND:${compact}T${pad2(ev.endMin.to_u64() / 60u64)}${pad2(ev.endMin.to_u64() % 60u64)}00Z" }
+    let out = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Emc2 Blood//EN\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:${ev.id}@emc2.local\r\nDTSTAMP:${pad2(2026u64)}0101T000000Z\r\n${start}\r\n"
+    if !end.is_empty() { out.push("${end}\r\n") }
+    out.push("SUMMARY:${ev.title}\r\n")
+    if !ev.notes.is_empty() { out.push("DESCRIPTION:${ev.notes.replace("\n", "\\n")}\r\n") }
+    if !ev.organizer.is_empty() { out.push("ORGANIZER:mailto:${ev.organizer}\r\n") }
+    for a in ev.attendees { out.push("ATTENDEE:mailto:${a}\r\n") }
+    out.push("END:VEVENT\r\nEND:VCALENDAR\r\n")
+    out
+}

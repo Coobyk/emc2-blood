@@ -1,0 +1,398 @@
+namespace emc2
+
+pub struct McpToolDef {
+    pub name: str = ""
+    pub description: str = ""
+    pub input_schema: str = "{}"
+}
+
+pub struct McpOutcome {
+    pub response: str = ""
+    pub changed: bool = false
+    pub http_status: u16 = 200u16
+}
+
+pub fn json_q(s: str) -> str {
+    "\"${json_escape(s.clone())}\""
+}
+
+pub fn mcp_ensure_token(mut ws: Workspace) -> str {
+    if ws.settings.mcpToken.is_empty() {
+        ws.settings.mcpToken = "emc2_${ws.new_id("tok")}"
+    }
+    ws.settings.mcpToken.clone()
+}
+
+pub fn mcp_new_grant(mut ws: Workspace, name: str, accountIds: Vec<str>, tools: Vec<str>, now: i64) -> McpGrant {
+    let grant = McpGrant {
+        id: ws.new_id("grant"),
+        name: name.clone(),
+        token: "emc2_agent_${ws.new_id("tok")}",
+        accountIds: accountIds.clone(),
+        tools: tools.clone(),
+        enabled: true,
+        createdAt: now,
+    }
+    ws.mcpGrants.push(grant.clone())
+    grant
+}
+
+pub fn mcp_tools() -> Vec<McpToolDef> {
+    [
+        McpToolDef { name: "get_connection_status", description: "Report capabilities and granted permissions without account identities.", input_schema: "{\"type\":\"object\",\"properties\":{}}" },
+        McpToolDef { name: "list_accounts", description: "List granted accounts.", input_schema: "{\"type\":\"object\",\"properties\":{\"redact\":{\"type\":\"boolean\"}}}" },
+        McpToolDef { name: "list_emails", description: "List cached email summaries with view, account, category, unread and pagination filters.", input_schema: "{\"type\":\"object\",\"properties\":{\"view\":{\"type\":\"string\"},\"account\":{\"type\":\"string\"},\"category\":{\"type\":\"string\"},\"unread\":{\"type\":\"boolean\"},\"pinned\":{\"type\":\"boolean\"},\"limit\":{\"type\":\"integer\"},\"offset\":{\"type\":\"integer\"},\"redact\":{\"type\":\"boolean\"}}}" },
+        McpToolDef { name: "search_emails", description: "Search cached mail with the app query language or literal substring mode.", input_schema: "{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"},\"syntax\":{\"type\":\"string\"},\"view\":{\"type\":\"string\"},\"account\":{\"type\":\"string\"},\"category\":{\"type\":\"string\"},\"unread\":{\"type\":\"boolean\"},\"pinned\":{\"type\":\"boolean\"},\"limit\":{\"type\":\"integer\"},\"offset\":{\"type\":\"integer\"},\"redact\":{\"type\":\"boolean\"}}}" },
+        McpToolDef { name: "read_email", description: "Read one message. Never marks it read.", input_schema: "{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"},\"redact\":{\"type\":\"boolean\"}}}" },
+        McpToolDef { name: "get_thread", description: "Read the cached conversation around a message.", input_schema: "{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"},\"redact\":{\"type\":\"boolean\"}}}" },
+        McpToolDef { name: "mark_read", description: "Set the local read state of one message.", input_schema: "{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"},\"read\":{\"type\":\"boolean\"}}}" },
+        McpToolDef { name: "archive_email", description: "Archive one cached message.", input_schema: "{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"}}}" },
+        McpToolDef { name: "propose_draft", description: "Create a pending reply proposal for review. Never sends.", input_schema: "{\"type\":\"object\",\"properties\":{\"account\":{\"type\":\"string\"},\"messageId\":{\"type\":\"string\"},\"to\":{\"type\":\"string\"},\"subject\":{\"type\":\"string\"},\"body\":{\"type\":\"string\"},\"reason\":{\"type\":\"string\"}}}" },
+        McpToolDef { name: "list_proposals", description: "List reply proposals awaiting review.", input_schema: "{\"type\":\"object\",\"properties\":{}}" },
+        McpToolDef { name: "approve_proposal", description: "Approve a pending proposal into a local draft.", input_schema: "{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"}}}" },
+        McpToolDef { name: "create_commitment", description: "Create a local Today commitment.", input_schema: "{\"type\":\"object\",\"properties\":{\"title\":{\"type\":\"string\"},\"account\":{\"type\":\"string\"},\"sourceMessageId\":{\"type\":\"string\"},\"reason\":{\"type\":\"string\"}}}" },
+        McpToolDef { name: "list_commitments", description: "List Today commitments.", input_schema: "{\"type\":\"object\",\"properties\":{\"state\":{\"type\":\"string\"}}}" }
+    ]
+}
+
+pub fn mcp_rpc_result(id_raw: str, result_json: str) -> str {
+    "{\"jsonrpc\":\"2.0\",\"id\":${id_raw},\"result\":${result_json}}"
+}
+
+pub fn mcp_rpc_error(id_raw: str, code: i64, message: str) -> str {
+    "{\"jsonrpc\":\"2.0\",\"id\":${id_raw},\"error\":{\"code\":${code},\"message\":${json_q(message)}}}"
+}
+
+pub fn mcp_tool_result(payload: str, is_error: bool) -> str {
+    "{\"content\":[{\"type\":\"text\",\"text\":${json_q(payload)}}],\"isError\":${is_error}}"
+}
+
+priv fn opt_str_safe(c: std.json.Cursor, key: str) -> Option<str> {
+    try { c.opt_str(key.clone())? } catch { _ => .None }
+}
+
+priv fn opt_u64_safe(c: std.json.Cursor, key: str) -> Option<u64> {
+    try { c.opt_u64(key.clone())? } catch { _ => .None }
+}
+
+priv fn opt_bool_safe(c: std.json.Cursor, key: str) -> Option<bool> {
+    try { c.opt_bool(key.clone())? } catch { _ => .None }
+}
+
+fn json_arg_str(c: std.json.Cursor, key: str) -> str {
+    opt_str_safe(c.clone(), key.clone()) ?? ""
+}
+
+priv fn grant_accounts_allow(grant_accounts: Vec<str>, has_grant: bool, account: str) -> bool {
+    if !has_grant { return true }
+    grant_accounts.len() > 0u64 && grant_accounts.contains(account.clone())
+}
+
+pub fn mcp_handle(mut ws: Workspace, token: str, body: str, now: i64) -> McpOutcome {
+    let out = McpOutcome {}
+    let parsed = std.json.Cursor.new(std.bytes.of_str(body.clone()).view_of())
+    let method = opt_str_safe(parsed.clone(), "method".clone()) ?? ""
+    let id_raw = if opt_str_safe(parsed.clone(), "id".clone()) is .Some(id_text) {
+        json_q(id_text.clone())
+    } else if opt_u64_safe(parsed.clone(), "id".clone()) is .Some(n) {
+        "${n}"
+    } else { "null" }
+    if method.is_empty() {
+        out.response = mcp_rpc_error(id_raw, -32600i64, "Invalid request".clone())
+        return out
+    }
+
+    let master_ok = !token.is_empty() && token == ws.settings.mcpToken
+    let grant = ws.find_grant(token.clone())
+    if !master_ok && grant is .None {
+        out.http_status = 401u16
+        out.response = mcp_rpc_error(id_raw, -32001i64, "Unauthorized".clone())
+        return out
+    }
+    let grant_tools: Vec<str> = match grant {
+        .Some(g) => g.tools.clone()
+        .None => [] 
+    }
+    let grant_accounts: Vec<str> = match grant {
+        .Some(g) => g.accountIds.clone()
+        .None => []
+    }
+    let has_grant = grant is .Some(_)
+
+    if method == "initialize" {
+        let result = "{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"emc2-blood\",\"version\":\"0.5.1\"}}"
+        out.response = mcp_rpc_result(id_raw, result)
+        return out
+    }
+    if method == "notifications/initialized" {
+        out.response = ""
+        return out
+    }
+    if method == "ping" {
+        out.response = mcp_rpc_result(id_raw, "{}")
+        return out
+    }
+    if method == "tools/list" {
+        let defs = mcp_tools()
+        let items = ""
+        for d in defs {
+            if has_grant && !grant_tools.contains(d.name.clone()) { continue }
+            if items.len() > 0u64 { items.push(",") }
+            items.push("{\"name\":${json_q(d.name.clone())},\"description\":${json_q(d.description.clone())},\"inputSchema\":${d.input_schema.clone()}}")
+        }
+        out.response = mcp_rpc_result(id_raw, "{\"tools\":[${items}]}")
+        return out
+    }
+
+    if method != "tools/call" {
+        out.response = mcp_rpc_error(id_raw, -32601i64, "Method not found".clone())
+        return out
+    }
+
+    let params = try { parsed.field("params".clone())? } catch { _ => std.json.Cursor.new([]) }
+    let tool = opt_str_safe(params.clone(), "name".clone()) ?? ""
+    let args = try { params.field("arguments".clone())? } catch { _ => std.json.Cursor.new([]) }
+    if has_grant && !grant_tools.contains(tool.clone()) {
+        out.response = mcp_rpc_result(id_raw, mcp_tool_result("Tool not granted".clone(), true))
+        return out
+    }
+    if tool == "get_connection_status" {
+        let granted_tools = if has_grant { grant_tools.clone() } else { [] }
+        let payload = "{\"version\":1,\"capabilities\":{\"mailViews\":[\"inbox\",\"sent\",\"all\"],\"searchSyntax\":[\"app\",\"plain\"],\"redaction\":[\"accounts\",\"mail\"],\"mailFilters\":[\"pinnedOnly\"]},\"permissions\":{\"tools\":${std.json.encode(granted_tools)},\"accounts\":${grant_accounts.len()}}}"
+        out.response = mcp_rpc_result(id_raw, mcp_tool_result(payload, false))
+        return out
+    }
+
+    if tool == "list_accounts" {
+        let redact = opt_bool_safe(args.clone(), "redact".clone()) ?? false
+        let items = ""
+        for a in ws.accounts {
+            if !grant_accounts_allow(grant_accounts.clone(), has_grant, a.id.clone()) { continue }
+            if items.len() > 0u64 { items.push(",") }
+            let show = if redact { MASK.clone() } else { a.address.clone() }
+            items.push("{\"id\":${json_q(a.id.clone())},\"name\":${json_q(a.name.clone())},\"address\":${json_q(show)},\"unread\":${ws.unread_count(a.id.clone())}}")
+        }
+        out.response = mcp_rpc_result(id_raw, mcp_tool_result("{\"accounts\":[${items}]}", false))
+        return out
+    }
+
+    if tool == "list_emails" || tool == "search_emails" {
+        let view = json_arg_str(args.clone(), "view".clone())
+        let account = json_arg_str(args.clone(), "account".clone())
+        let category = json_arg_str(args.clone(), "category".clone())
+        let unread = opt_bool_safe(args.clone(), "unread".clone()) ?? false
+        let pinned = opt_bool_safe(args.clone(), "pinned".clone()) ?? false
+        let redact = opt_bool_safe(args.clone(), "redact".clone()) ?? false
+        let limit = std.num.min(opt_u64_safe(args.clone(), "limit".clone()) ?? 25u64, 100u64)
+        let offset = opt_u64_safe(args.clone(), "offset".clone()) ?? 0u64
+        if !account.is_empty() && !grant_accounts_allow(grant_accounts.clone(), has_grant, account.clone()) {
+            out.response = mcp_rpc_result(id_raw, mcp_tool_result("Account not granted".clone(), true))
+            return out
+        }
+        let candidates: Vec<Message> = []
+        if tool == "search_emails" {
+            let query = json_arg_str(args.clone(), "query".clone())
+            let syntax = json_arg_str(args.clone(), "syntax".clone())
+            if syntax == "plain" {
+                let needle = ascii_lower(query.clone())
+                for m in ws.messages {
+                    let hay = ascii_lower("${m.fromName} ${m.fromEmail} ${m.to} ${m.cc} ${m.subject} ${m.snippet} ${m.body}")
+                    if hay.contains(needle.clone()) { candidates.push(m.clone()) }
+                }
+            } else {
+                let hits = search_workspace(ws.clone(), query.clone()) catch {
+                    _ => { out.response = mcp_rpc_result(id_raw, mcp_tool_result("Invalid search. Check quotes, fields, and dates.".clone(), true)); return out }
+                }
+                for m in ws.messages { if hits.ids.contains(m.id.clone()) { candidates.push(m.clone()) } }
+            }
+        } else {
+            candidates = ws.messages.clone()
+        }
+        let filtered: Vec<Message> = []
+        for m in candidates {
+            if has_grant && !grant_accounts_allow(grant_accounts.clone(), has_grant, m.accountId.clone()) { continue }
+            if !account.is_empty() && m.accountId != account { continue }
+            if !category.is_empty() {
+                let cat_ok = match category.clone() {
+                    "important" => m.important
+                    "other" => !m.important
+                    "snoozed" => m.snoozedUntil is .Some(until) && until > now
+                    "archive" => m.mailbox == "archive"
+                    _ => true
+                }
+                if !cat_ok { continue }
+            }
+            let view_ok = match view.clone() {
+                "inbox" => m.is_inbox(now)
+                "sent" => m.mailbox == "sent" || m.direction == "sent"
+                "all" => true
+                _ => true
+            }
+            if !view_ok { continue }
+            if unread && m.read { continue }
+            if pinned && !m.pinned { continue }
+            filtered.push(m.clone())
+        }
+        filtered.sort_by { (a: Message, b: Message) -> std.Ordering => b.date.cmp(a.date) }
+        let total = filtered.len()
+        let page = if offset < total { filtered.slice(offset, std.num.min(offset + limit, total)) } else { [] }
+        if redact {
+            let masked: Vec<Message> = []
+            for m in page { masked.push(masked_message(ws.clone(), m.clone())) }
+            out.response = mcp_rpc_result(id_raw, mcp_tool_result(std.json.encode(masked), false))
+        } else {
+            out.response = mcp_rpc_result(id_raw, mcp_tool_result(std.json.encode(page), false))
+        }
+        return out
+    }
+
+    if tool == "read_email" || tool == "get_thread" {
+        let id = json_arg_str(args.clone(), "id".clone())
+        let redact = opt_bool_safe(args.clone(), "redact".clone()) ?? false
+        let m = match ws.find_message(id.clone()) { .Some(v) => v, .None => { out.response = mcp_rpc_result(id_raw, mcp_tool_result("Message not found".clone(), true)); return out } }
+        if has_grant && !grant_accounts_allow(grant_accounts.clone(), has_grant, m.accountId.clone()) {
+            out.response = mcp_rpc_result(id_raw, mcp_tool_result("Account not granted".clone(), true))
+            return out
+        }
+        if tool == "get_thread" {
+            let thread = thread_messages(ws.clone(), m.threadId.clone())
+            if redact {
+                let masked: Vec<Message> = []
+                for t in thread { masked.push(masked_message(ws.clone(), t.clone())) }
+                out.response = mcp_rpc_result(id_raw, mcp_tool_result(std.json.encode(masked), false))
+            } else {
+                out.response = mcp_rpc_result(id_raw, mcp_tool_result(std.json.encode(thread), false))
+            }
+            return out
+        }
+        let payload = if redact { std.json.encode(masked_message(ws.clone(), m)) } else { std.json.encode(m) }
+        out.response = mcp_rpc_result(id_raw, mcp_tool_result(payload, false))
+        return out
+    }
+
+    if tool == "mark_read" || tool == "archive_email" {
+        let id = json_arg_str(args.clone(), "id".clone())
+        let m = match ws.find_message(id.clone()) { .Some(v) => v, .None => { out.response = mcp_rpc_result(id_raw, mcp_tool_result("Message not found".clone(), true)); return out } }
+        if has_grant && !grant_accounts_allow(grant_accounts.clone(), has_grant, m.accountId.clone()) {
+            out.response = mcp_rpc_result(id_raw, mcp_tool_result("Account not granted".clone(), true))
+            return out
+        }
+        if tool == "mark_read" {
+            let read = opt_bool_safe(args.clone(), "read".clone()) ?? true
+            let _ = set_read(mut ws, id.clone(), read)
+        } else {
+            let _ = archive(mut ws, id.clone())
+        }
+        out.changed = true
+        out.response = mcp_rpc_result(id_raw, mcp_tool_result("{\"ok\":true}", false))
+        return out
+    }
+
+    if tool == "propose_draft" {
+        let account = json_arg_str(args.clone(), "account".clone())
+        if !account.is_empty() && !grant_accounts_allow(grant_accounts.clone(), has_grant, account.clone()) {
+            out.response = mcp_rpc_result(id_raw, mcp_tool_result("Account not granted".clone(), true))
+            return out
+        }
+        let proposal = Proposal {
+            id: ws.new_id("prop"),
+            kind: "draft",
+            accountId: account,
+            messageId: json_arg_str(args.clone(), "messageId".clone()),
+            to: json_arg_str(args.clone(), "to".clone()),
+            subject: json_arg_str(args.clone(), "subject".clone()),
+            body: json_arg_str(args.clone(), "body".clone()),
+            reason: json_arg_str(args.clone(), "reason".clone()),
+            status: "pending",
+            createdAt: now,
+        }
+        ws.proposals.push(proposal.clone())
+        out.changed = true
+        out.response = mcp_rpc_result(id_raw, mcp_tool_result(std.json.encode(proposal), false))
+        return out
+    }
+
+    if tool == "list_proposals" {
+        out.response = mcp_rpc_result(id_raw, mcp_tool_result(std.json.encode(ws.proposals), false))
+        return out
+    }
+
+    if tool == "approve_proposal" {
+        let id = json_arg_str(args.clone(), "id".clone())
+        let approved: Option<Proposal> = .None
+        for i in 0..ws.proposals.len() {
+            if ws.proposals[i].id == id {
+                ws.proposals[i].status = "approved"
+                approved = .Some(ws.proposals[i].clone())
+            }
+        }
+        if approved is .Some(p) {
+            let draft = Draft {
+                accountId: p.accountId.clone(), to: p.to.clone(), subject: p.subject.clone(),
+                body: p.body.clone(), inReplyTo: p.messageId.clone(), updatedAt: now,
+            }
+            let saved = save_draft(mut ws, mut draft, now)
+            out.changed = true
+            out.response = mcp_rpc_result(id_raw, mcp_tool_result("{\"ok\":true,\"draftId\":${json_q(saved.id.clone())}}", false))
+        } else {
+            out.response = mcp_rpc_result(id_raw, mcp_tool_result("Proposal not found".clone(), true))
+        }
+        return out
+    }
+
+    if tool == "create_commitment" {
+        let account = json_arg_str(args.clone(), "account".clone())
+        if !account.is_empty() && !grant_accounts_allow(grant_accounts.clone(), has_grant, account.clone()) {
+            out.response = mcp_rpc_result(id_raw, mcp_tool_result("Account not granted".clone(), true))
+            return out
+        }
+        let c = add_commitment(mut ws, json_arg_str(args.clone(), "title".clone()), account, json_arg_str(args.clone(), "sourceMessageId".clone()), json_arg_str(args.clone(), "reason".clone()), now)
+        out.changed = true
+        out.response = mcp_rpc_result(id_raw, mcp_tool_result(std.json.encode(c), false))
+        return out
+    }
+
+    if tool == "list_commitments" {
+        let state = json_arg_str(args.clone(), "state".clone())
+        let list = if state.is_empty() { ws.commitments.clone() } else { commitments_in(ws.clone(), state) }
+        out.response = mcp_rpc_result(id_raw, mcp_tool_result(std.json.encode(list), false))
+        return out
+    }
+
+    out.response = mcp_rpc_result(id_raw, mcp_tool_result("Unknown tool".clone(), true))
+    out
+}
+
+pub fn mcp_http_handler(move ws: Workspace, req: LocalRequest, now: i64) -> (LocalResponse, bool, Workspace) {
+    let path = req.path.clone()
+    if req.method != "POST" || path != "/mcp" {
+        return (LocalResponse.json(405u16, "{\"error\":\"method not allowed\"}"), false, ws)
+    }
+    let token = req.header("authorization".clone()) ?? ""
+    let tok = token.trim().clone()
+    if ascii_lower(tok.clone()).starts_with("bearer ") { tok = tok[7u64..tok.len()].trim().clone() }
+    let outcome = mcp_handle(mut ws, tok, req.body.clone(), now)
+    let resp = LocalResponse { status: outcome.http_status, content_type: "application/json", headers: [], body: outcome.response.clone() }
+    (resp, outcome.changed, ws)
+}
+
+pub fn serve_mcp(profile: Profile, port: u16, max_requests: u64, now: i64) -> u64 needs { std.sys.Host } fails { std.sys.IoError } {
+    let listener = open_listener(port, false)?
+    let count: u64 = 0u64
+    while count < max_requests {
+        let fd = std.sys.Net.accept(listener) catch { _ => break }
+        let req = read_request(fd) catch { _ => .None }
+        if req is .Some(request) {
+            let ws = profile.load_or_seed() catch { _ => Workspace {} }
+            let (resp, changed, updated) = mcp_http_handler(move ws, request.clone(), now)
+            if changed {
+                let _ = try { profile.save(updated)? } catch { _ => () }
+            }
+            let _ = try { write_response(fd, resp)? } catch { _ => () }
+        }
+        let _ = std.sys.Net.close(fd) catch { _ => () }
+        count += 1u64
+    }
+    let _ = std.sys.Net.close(listener) catch { _ => () }
+    count
+}

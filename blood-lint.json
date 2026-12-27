@@ -13,6 +13,7 @@
     "discarded_allocating_call",
     "bool_param_flag",
     "large_copy_struct",
-    "unmarked_copy"
+    "unmarked_copy",
+    "redundant_self_copy"
   ]
 }

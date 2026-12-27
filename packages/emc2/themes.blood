@@ -1,0 +1,88 @@
+namespace emc2
+
+pub fn builtin_palette_hex(dark: bool, accent: str) -> PaletteHex {
+    if dark {
+        PaletteHex {
+            frame: 0x141414, pane: 0x191919, raised: 0x202020, soft: 0x252525,
+            ink: 0xEDEDED, body: 0xE0E0E0, muted: 0x9C9C9C, rule: 0x282828,
+            selected: 0x2A2A2A, accent: accent_hex(accent, true), primary: accent_hex(accent, true),
+            primaryInk: 0x111111, danger: 0xF28B9C, success: 0x7FD4A8, warning: 0xE8B974,
+        }
+    } else {
+        PaletteHex {
+            frame: 0xF7F7F5, pane: 0xFFFFFF, raised: 0xFFFFFF, soft: 0xF1F1EF,
+            ink: 0x1F1F1E, body: 0x2C2C2A, muted: 0x656461, rule: 0xEBEBEA,
+            selected: 0xEBEBEA, accent: accent_hex(accent, false), primary: accent_hex(accent, false),
+            primaryInk: 0xFFFFFF, danger: 0xB4233C, success: 0x216A4C, warning: 0x8A5812,
+        }
+    }
+}
+
+pub fn accent_hex(name: str, dark: bool) -> u32 {
+    match name {
+        "green" => if dark { 0x63C496 } else { 0x1F7A4D }
+        "purple" => if dark { 0xB08BF0 } else { 0x6B46C1 }
+        "red" => if dark { 0xF28B9C } else { 0xB4233C }
+        "orange" => if dark { 0xE8A861 } else { 0xB45309 }
+        _ => if dark { 0x529CCA } else { 0x1864B4 }
+    }
+}
+
+pub fn active_palette_hex(ws: Workspace, dark: bool) -> PaletteHex {
+    if !ws.settings.activeTheme.is_empty() {
+        if ws.find_custom_theme(ws.settings.activeTheme.clone()) is .Some(theme) {
+            return if dark { theme.dark.clone() } else { theme.light.clone() }
+        }
+    }
+    builtin_palette_hex(dark, ws.settings.accent.clone())
+}
+
+pub fn save_custom_theme(mut ws: Workspace, mut theme: CustomTheme) -> CustomTheme {
+    if theme.id.is_empty() { theme.id = ws.new_id("theme") }
+    if theme.name.trim().is_empty() { theme.name = "Custom theme" }
+    let found = false
+    for i in 0..ws.customThemes.len() {
+        if ws.customThemes[i].id == theme.id { ws.customThemes[i] = theme.clone(); found = true; break }
+    }
+    if !found { ws.customThemes.push(theme.clone()) }
+    theme.clone()
+}
+
+pub fn delete_custom_theme(mut ws: Workspace, id: str) -> bool {
+    for i in 0..ws.customThemes.len() {
+        if ws.customThemes[i].id == id {
+            let _ = try { ws.customThemes.remove(i)? } catch { _ => ws.customThemes[i].clone() }
+            if ws.settings.activeTheme == id { ws.settings.activeTheme = "" }
+            return true
+        }
+    }
+    false
+}
+
+pub fn select_theme(mut ws: Workspace, id: str) -> bool {
+    if id.is_empty() {
+        ws.settings.activeTheme = ""
+        return true
+    }
+    if ws.find_custom_theme(id.clone()).is_some() {
+        ws.settings.activeTheme = id.clone()
+        return true
+    }
+    false
+}
+
+pub fn theme_from_json(text: str) -> Option<CustomTheme> {
+    let theme = std.json.decode<CustomTheme>(text.clone()) catch { _ => return .None }
+    .Some(theme)
+}
+
+pub fn theme_to_json(theme: CustomTheme) -> str {
+    std.json.encode_pretty(theme)
+}
+
+pub fn import_theme(mut ws: Workspace, text: str) -> Option<CustomTheme> {
+    let parsed = theme_from_json(text) ?? return .None
+    let theme = parsed
+    theme.id = ""
+    .Some(save_custom_theme(mut ws, mut theme))
+}

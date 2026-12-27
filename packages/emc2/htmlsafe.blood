@@ -1,0 +1,282 @@
+namespace emc2
+
+pub struct SafeHtml {
+    pub text: str = ""
+    pub images: Vec<str> = []
+    pub links: Vec<str> = []
+    pub truncated: bool = false
+}
+
+priv fn tag_char(b: u8) -> bool {
+    (b >= 97u8 && b <= 122u8) || (b >= 65u8 && b <= 90u8) || (b >= 48u8 && b <= 57u8) || b == 45u8
+}
+
+priv fn skip_tag(tag: str) -> bool {
+    tag == "script" || tag == "style" || tag == "head" || tag == "title" || tag == "form" || tag == "noscript"
+        || tag == "iframe" || tag == "object" || tag == "embed" || tag == "svg" || tag == "math" || tag == "template"
+}
+
+priv fn void_tag(tag: str) -> bool {
+    tag == "br" || tag == "img" || tag == "hr" || tag == "meta" || tag == "link" || tag == "input"
+        || tag == "source" || tag == "area" || tag == "base" || tag == "col" || tag == "wbr"
+}
+
+priv fn block_tag(tag: str) -> bool {
+    tag == "p" || tag == "div" || tag == "li" || tag == "tr" || tag == "h1" || tag == "h2" || tag == "h3"
+        || tag == "h4" || tag == "h5" || tag == "h6" || tag == "blockquote" || tag == "pre"
+        || tag == "table" || tag == "ul" || tag == "ol" || tag == "section" || tag == "article"
+        || tag == "header" || tag == "footer" || tag == "hr" || tag == "dl" || tag == "dt" || tag == "dd"
+        || tag == "figure" || tag == "figcaption" || tag == "main" || tag == "nav" || tag == "aside" || tag == "center"
+}
+
+priv fn allowed_tag(tag: str) -> bool {
+    tag == "a" || tag == "b" || tag == "strong" || tag == "i" || tag == "em" || tag == "u" || tag == "s"
+        || tag == "code" || tag == "span" || tag == "small" || tag == "sub" || tag == "sup" || tag == "mark"
+        || tag == "time" || tag == "abbr" || tag == "cite" || tag == "q" || tag == "del" || tag == "ins"
+        || tag == "font" || block_tag(tag) || tag == "table" || tag == "thead" || tag == "tbody" || tag == "tr" || tag == "td" || tag == "th"
+}
+
+pub fn decode_entities(s: str) -> str {
+    if !s.contains("&") { return s.clone() }
+    let out = ""
+    let i: u64 = 0u64
+    while i < s.len() {
+        if s.byte(i) != 38u8 {
+            out.push(s[i..i + 1u64].clone())
+            i += 1u64
+            continue
+        }
+        let semi = try { s.find_from(";", i)? } catch {
+            _ => {
+                out.push("&")
+                i += 1u64
+                continue
+            }
+        }
+        if semi - i > 12u64 {
+            out.push("&")
+            i += 1u64
+            continue
+        }
+        let ent = s[i + 1u64..semi].clone()
+        let decoded = match ent.clone() {
+            "amp" => "&"
+            "lt" => "<"
+            "gt" => ">"
+            "quot" => "\""
+            "apos" => "'"
+            "nbsp" => " "
+            "ndash" => "-"
+            "mdash" => "--"
+            "hellip" => "..."
+            "copy" => "(c)"
+            "reg" => "(R)"
+            "trade" => "(TM)"
+            _ => {
+                if ent.starts_with("#x") || ent.starts_with("#X") {
+                    let scalar = parse_hex(ent[2u64..ent.len()].clone())
+                    if scalar is .Some(cp) { print_scalar(cp) } else { s[i..semi + 1u64].clone() }
+                } else if ent.starts_with("#") {
+                    let digits = ent[1u64..ent.len()].clone()
+                    let cp = std.num.parse_u64(digits) catch { _ => u64.MAX }
+                    if cp > 0u64 && cp <= 0x10FFFFu64 && (cp < 0xD800u64 || cp > 0xDFFFu64) {
+                        print_scalar(cp.to_u32())
+                    } else { s[i..semi + 1u64].clone() }
+                } else {
+                    s[i..semi + 1u64].clone()
+                }
+            }
+        }
+        out.push(decoded)
+        i = semi + 1u64
+    }
+    out
+}
+
+priv fn parse_hex(s: str) -> Option<u32> {
+    if s.is_empty() || s.len() > 8u64 { return .None }
+    let value: u64 = 0u64
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let digit: u64 = if b >= 48u8 && b <= 57u8 { (b - 48u8).to_u64() }
+            else if b >= 65u8 && b <= 70u8 { (b - 55u8).to_u64() }
+            else if b >= 97u8 && b <= 102u8 { (b - 87u8).to_u64() }
+            else { return .None }
+        value = value * 16u64 + digit
+        if value > 0x10FFFFu64 { return .None }
+    }
+    .Some(value.to_u32())
+}
+
+priv fn print_scalar(cp: u32) -> str {
+    std.text.from_scalar(cp)
+}
+
+pub fn attr_value(attrs: str, name: str) -> Option<str> {
+    let lower = ascii_lower(attrs.clone())
+    let needle = ascii_lower(name.clone())
+    let pos: u64 = 0u64
+    while pos < lower.len() {
+        let found = lower.find_from(needle.clone(), pos) catch { _ => return .None }
+        let before_ok = found == 0u64 || ascii_space(lower.byte(found - 1u64))
+        let after = found + needle.len()
+        let after_ok = after >= lower.len() || ascii_space(lower.byte(after)) || lower.byte(after) == 61u8
+        if before_ok && after_ok {
+            let j = skip_spaces(lower.clone(), after)
+            if j < lower.len() && lower.byte(j) == 61u8 {
+                let k = skip_spaces(lower.clone(), j + 1u64)
+                if k < lower.len() {
+                    let q = lower.byte(k)
+                    if q == 34u8 || q == 39u8 {
+                        let quote = if q == 34u8 { "\"" } else { "'" }
+                        let end = lower.find_from(quote, k + 1u64) catch { _ => lower.len() }
+                        if end > k + 1u64 { return .Some(decode_entities(attrs[k + 1u64..end].clone())) }
+                        return .None
+                    }
+                    let end = lower.find_from(" ", k) catch { _ => lower.len() }
+                    let e = std.num.min(end, lower.len())
+                    return .Some(decode_entities(attrs[k..e].clone()))
+                }
+            }
+        }
+        pos = found + needle.len()
+    }
+    .None
+}
+
+priv fn ascii_space(b: u8) -> bool { b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 }
+
+priv fn skip_spaces(s: str, from: u64) -> u64 {
+    let i = from
+    while i < s.len() && ascii_space(s.byte(i)) { i += 1u64 }
+    i
+}
+
+pub fn safe_link(url: str) -> bool {
+    let lower = ascii_lower(url.trim())
+    lower.starts_with("https://") || lower.starts_with("http://") || lower.starts_with("mailto:")
+}
+
+pub fn analyze_html(html: str) -> SafeHtml {
+    let text = ""
+    let images: Vec<str> = []
+    let links: Vec<str> = []
+    let skip_stack: Vec<str> = []
+    let tag_stack: Vec<str> = []
+    let truncated = false
+    let i: u64 = 0u64
+    while i < html.len() {
+        if html.byte(i) == 60u8 {
+            let close = html.find_from(">", i) catch { _ => { break } }
+            let inner = html[i + 1u64..close].clone()
+            let lower = ascii_lower(inner.clone())
+            i = close + 1u64
+            if lower.starts_with("!--") {
+                let end = html.find_from("-->", i) catch { _ => { break } }
+                i = end + 3u64
+                continue
+            }
+            if lower.starts_with("!") || lower.starts_with("?") { continue }
+            let closing = lower.starts_with("/")
+            let start = if closing { 1u64 } else { 0u64 }
+            let j = start
+            while j < inner.len() && tag_char(inner.byte(j)) { j += 1u64 }
+            let tag = ascii_lower(inner[start..j].clone())
+            let attrs = inner[j..inner.len()].clone()
+            if skip_tag(tag.clone()) {
+                if !closing { skip_stack.push(tag.clone()) }
+                else if skip_stack.len() > 0 && skip_stack[skip_stack.len() - 1u64] == tag {
+                    let _ = try { skip_stack.pop()? } catch { _ => "" }
+                }
+                continue
+            }
+            if skip_stack.len() > 0 { continue }
+            if void_tag(tag.clone()) || attrs.trim().ends_with("/") {
+                if tag == "br" || tag == "hr" { text.push("\n") }
+                else if tag == "img" {
+                    if attr_value(attrs.clone(), "src".clone()) is .Some(src) {
+                        if safe_link(src.clone()) && !images.contains(src.clone()) { images.push(src.clone()) }
+                    }
+                }
+                continue
+            }
+            if closing {
+                if tag_stack.len() > 0 && tag_stack[tag_stack.len() - 1u64] == tag {
+                    let _ = try { tag_stack.pop()? } catch { _ => "" }
+                }
+                if block_tag(tag.clone()) || tag == "td" || tag == "th" { text.push("\n") }
+                continue
+            }
+            if tag_stack.len() >= 56u64 {
+                truncated = true
+                skip_stack.push(tag.clone())
+                continue
+            }
+            if tag == "a" {
+                if attr_value(attrs.clone(), "href".clone()) is .Some(href) {
+                    if safe_link(href.clone()) && !links.contains(href.clone()) { links.push(href.clone()) }
+                }
+            }
+            if allowed_tag(tag.clone()) { tag_stack.push(tag.clone()) }
+            if tag == "li" { text.push("\n- ") }
+            else if block_tag(tag.clone()) || tag == "td" || tag == "th" { text.push("\n") }
+        } else {
+            let start = i
+            while i < html.len() && html.byte(i) != 60u8 { i += 1u64 }
+            if skip_stack.len() == 0 {
+                text.push(decode_entities(html[start..i].clone()))
+            }
+        }
+    }
+    let cleaned = clean_text(text.clone())
+    SafeHtml { text: cleaned, images, links, truncated }
+}
+
+pub fn clean_text(s: str) -> str {
+    let out = ""
+    let newlines: u64 = 0u64
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == 10u8 {
+            newlines += 1u64
+            if newlines <= 2u64 { out.push("\n") }
+        } else {
+            if b == 13u8 { continue }
+            if b < 32u8 && b != 9u8 { continue }
+            if b == 32u8 || b == 9u8 {
+                if out.len() > 0u64 && (out.byte(out.len() - 1u64) == 32u8 || out.byte(out.len() - 1u64) == 10u8) { continue }
+            }
+            newlines = 0u64
+            out.push(s[i..i + 1u64].clone())
+        }
+    }
+    out.trim().clone()
+}
+
+pub fn message_has_html(m: Message) -> bool {
+    !m.html.trim().is_empty()
+}
+
+pub fn message_body_text(ws: Workspace, m: Message, privacy: bool, images: bool) -> str {
+    let source = if message_has_html(m.clone()) {
+        analyze_html(m.html.clone()).text
+    } else {
+        m.body.clone()
+    }
+    let out = source
+    if privacy {
+        out = mask_text(ws, unquoted_body(out), Option.Some(m.clone()))
+    }
+    if !images && m.remoteImages.len() > 0u64 {
+        out = "${out}\n\n[${m.remoteImages.len()} remote image(s) hidden]"
+    }
+    out
+}
+
+pub fn attach_html(mut m: Message, html: str) {
+    let safe = analyze_html(html)
+    m.html = html.clone()
+    m.remoteImages = safe.images.clone()
+    if m.body.trim().is_empty() { m.body = safe.text.clone() }
+    if m.snippet.is_empty() { m.snippet = truncate_text(safe.text, 120u64) }
+}

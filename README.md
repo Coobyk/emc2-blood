@@ -26,47 +26,80 @@ assets/brand/ # upstream MIT brand marks
 
 ## Implemented
 
-- Encrypted local vault (AES-256-GCM JSON, `0600`-style profile files, atomic
-  replace, `.bak` copy) with isolated `--profile DIR` support.
-- Unified inbox across accounts: Primary, Social, Promotions, Newsletters,
-  Transactions and Updates tabs, account filters, unread counts, importance
-  markers, pin, snooze, archive, handled, move to tab, teach rules.
-- Search query language: words, quoted phrases, exclusions, `from:`, `to:`,
-  `subject:`, `body:`, `account:`, `is:read|unread|pinned`, `has:attachment`,
-  `filename:`, `before:`, `after:`, draft search, and typo fallback for plain
-  words of 4+ characters.
-- Local sorting with teachable sender rules, auto labels (preview/apply/undo),
-  and an opt-in autopilot (off by default, skips first import, reversible).
-- Compose new / reply / reply all / forward, templates, per-account
-  signatures, recipient validation, drafts, undo send (0/5/10/30 s), send
-  later, and outbox review states that never auto-retry.
-- Contacts: add/delete, recent recipients, CSV and vCard import with preview
-  and duplicate preservation.
-- Today: commitments with Open / Waiting / Completed, track from mail,
-  complete/reopen; projects and decisions in the library.
-- Calendar: month grid and agenda, date-only and timed events, validation,
-  local conflict detection, follow-up fields.
-- Settings: appearance (System/Light/Dark), accent colors, density, opening
-  view, undo delay, privacy, autopilot, sound, MCP flag, About and storage.
-- Privacy mode (mask names/addresses/quoted text), unsubscribe destination
-  review with blocked unsafe destinations, encrypted workspace backups
-  (Argon2id + AES-256-GCM) with preview and merge.
-- BloodUI desktop app with sidebar, mail list, reader, compose, settings,
-  Today, Needs attention, Contacts, Calendar, Commands palette, and toasts.
-- CLI (`emc2`) with JSON output, list/search/read/thread, mail actions,
-  compose/outbox, contacts, today, calendar, views, settings, backup, sync.
+- Encrypted local vault (AES-256-GCM JSON, atomic replace, `.bak` copy) with
+  isolated `--profile DIR` support.
+- Accounts: add/rename/remove, provider presets, unified-inbox toggle, unread
+  counts, per-account status/errors, numeric sidebar shortcuts.
+- Provider connectivity: IMAP sync (LOGIN, SELECT, UID SEARCH/FETCH, headers,
+  MIME, base64/quoted-printable bodies, flags, read state), remote IMAP search,
+  IMAP move/seen/append; SMTP delivery (implicit TLS and STARTTLS, AUTH
+  PLAIN/LOGIN, MIME multipart attachments); Gmail and Microsoft Graph OAuth
+  sync/send with token refresh; OAuth authorization URL and code exchange.
+- Unified inbox: Primary, Social, Promotions, Newsletters, Transactions and
+  Updates tabs, account filters, unread counts, importance markers, pin,
+  snooze (presets + custom minutes), archive, handled, move to tab, teach
+  rules.
+- Search: full query language (phrases, exclusions, fields, dates, states),
+  typo fallback, draft search, and remote/provider search fallback.
+- Sorting: local classification, teachable sender rules, auto labels
+  (preview/apply/undo), opt-in autopilot, and optional Jev AI classification.
+- Compose: new / reply / reply all / forward, templates, signatures, recipient
+  validation, drafts, attachments (with 20-file/25 MiB limits), undo send
+  (0/5/10/30 s), send later, outbox review states that never auto-retry, and
+  provider delivery.
+- AI assistant: OpenAI-compatible `chat/completions` calls for reply drafts;
+  Jev decision endpoint for sorting; BYOK settings; safe fallback.
+- HTML reader: sanitizing HTML analysis (scripts/styles/forms removed, 56-depth
+  nesting cap, entities decoded, links/images collected) with remote images
+  hidden until explicitly shown.
+- Contacts: add/edit/delete, recent recipients, CSV and vCard import with
+  preview and duplicate preservation.
+- Today: commitments (Open/Waiting/Completed), track from mail, complete/reopen;
+  reply reminders with due dates; projects and decisions.
+- Work sessions: local focus blocks with validation and conflict rejection.
+- Calendar: month grid and agenda, date-only/timed events, conflict detection,
+  iCalendar (`.ics`) import and RSVP drafts, availability offers, and Google
+  Calendar pull/push sync.
+- Unsubscribe destination review (unsafe destinations blocked, `mailto` drafts,
+  manual links, confirmed HTTPS request path).
+- MCP endpoint: `POST /mcp` Streamable-HTTP-style JSON-RPC over loopback with
+  bearer tokens, scoped grants, tool allow-lists, list/search/read/archive/
+  mark-read, commitment tools, and review-only reply proposals (approval
+  creates a draft; never sends).
+- Phone access: pairing code, read-only LAN HTTP summary page and status API
+  (`emc2 phone --pair` / `--serve`).
+- Settings: all 14 sections in the desktop UI (Accounts, AI and agents, Phone
+  access, Connections, Inbox, Sorting, Templates, Reminders, Notifications,
+  Keyboard, Privacy, Appearance, Sender logos, About and storage).
+- Appearance: System/Light/Dark, accent colours, density, design-system radii,
+  custom JSON themes (import/export/select), and rendered sender badges.
+- Encrypted workspace backups (Argon2id + AES-256-GCM) with preview and merge.
+- Update checks against GitHub releases and SHA-256-verified downloads.
+- BloodUI desktop app: sidebar, mail list, reader, compose, settings, Today,
+  Needs attention, Contacts, Calendar, Work sessions, Projects, Commands
+  palette, toasts, and keyboard shortcuts (`j/k`, `o`, `g` sequences, numeric
+  account shortcuts, `/`, `c`, `r/a/f`, `e`, `b`, `s`, `u`, `h`, `t`, Ctrl/Cmd+K).
+- CLI (`emc2`) covering every implemented feature, with JSON output, and
+  `mcp --serve`, `phone --serve`, `sync`, `ai`, `update`, `sessions`,
+  `reminders`, `themes`, `auto-labels`, `projects`, `invite`.
 
 Detailed feature-by-feature status and evidence: [`PARITY.md`](PARITY.md).
 
-## Not implemented yet
+## Not implemented / environment limits
 
-Real IMAP/SMTP/Gmail/Microsoft OAuth sync and delivery, AI sorting/assistant
-providers, the MCP HTTP server (the setting exists but no endpoint is served),
-formatted HTML mail rendering and remote images, attachment upload/download,
-Google Calendar sync, invitations/RSVP/offers, reply reminders, work sessions,
-phone access, sender-logo BIMI lookup, custom themes, custom keyboard
-bindings, native OS integrations, and the self-updater. See `PARITY.md` for the
-complete list with priorities.
+- Live provider, OAuth and AI calls are implemented but could not be exercised
+  against real servers without credentials in the sandbox.
+- BIMI/remote sender-logo fetching (badges use known-brand colours and a
+  deterministic domain colour).
+- Tailscale HTTPS/passkey phone access; the port provides a LAN HTTP pairing
+  page intended to sit behind Tailscale or another TLS proxy.
+- OS-level integrations (tray icon, native menus, OS notifications, drag and
+  drop, IME) are constrained by the current BloodUI host.
+- Automatic update installation (download and SHA-256 verification are
+  implemented; replacing a running binary is left to the operator).
+- Rich-text compose (MIME is plain text plus attachments).
+- Automatic browser OAuth callback (the CLI prints the auth URL and accepts
+  the returned code).
 
 ## Build and run
 
@@ -115,7 +148,7 @@ hvn sandbox exec emc2-blood -- sh -c 'cd /work/emc2 && blood build emc2cli.main 
 hvn sandbox delete emc2-blood
 ```
 
-Results at hand-off: `blood check` ok, `blood test` 32 passed / 0 failed,
+Results at hand-off: `blood check` ok, `blood test` 46 passed / 0 failed,
 `blood lint` 0 findings, both binaries built. The native window host in the
 headless Heaven image was built without XCB/Wayland headers, so the app's
 window could not be opened there; UI behavior is verified by BloodUI headless

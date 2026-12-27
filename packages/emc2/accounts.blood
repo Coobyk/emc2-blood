@@ -1,0 +1,127 @@
+namespace emc2
+
+pub fn provider_preset(provider: str) -> (str, u16, str, u16) {
+    match provider {
+        "gmail" => ("imap.gmail.com", 993u16, "smtp.gmail.com", 465u16)
+        "icloud" => ("imap.mail.me.com", 993u16, "smtp.mail.me.com", 587u16)
+        "fastmail" => ("imap.fastmail.com", 993u16, "smtp.fastmail.com", 465u16)
+        "yahoo" => ("imap.mail.yahoo.com", 993u16, "smtp.mail.yahoo.com", 465u16)
+        "outlook" | "microsoft" => ("outlook.office365.com", 993u16, "smtp.office365.com", 587u16)
+        _ => ("", 993u16, "", 465u16)
+    }
+}
+
+pub fn add_account(mut ws: Workspace, mut a: Account, now: i64) -> Account {
+    if a.id.is_empty() { a.id = ws.new_id("acc") }
+    if a.name.is_empty() { a.name = a.address.clone() }
+    let preset = provider_preset(a.provider.clone())
+    if a.incomingHost.is_empty() { a.incomingHost = preset.0.clone() }
+    if a.incomingPort == 0u16 { a.incomingPort = preset.1 }
+    if a.outgoingHost.is_empty() { a.outgoingHost = preset.2.clone() }
+    if a.outgoingPort == 0u16 { a.outgoingPort = preset.3 }
+    if a.username.is_empty() { a.username = a.address.clone() }
+    a.lastSync = now
+    let found = false
+    for i in 0..ws.accounts.len() {
+        if ws.accounts[i].id == a.id { ws.accounts[i] = a.clone(); found = true; break }
+    }
+    if !found { ws.accounts.push(a.clone()) }
+    a.clone()
+}
+
+pub fn rename_account(mut ws: Workspace, id: str, name: str) -> bool {
+    if ws.find_account_index(id.clone()) is .Some(i) {
+        if name.trim().is_empty() {
+            ws.accounts[i].name = ws.accounts[i].address.clone()
+        } else {
+            ws.accounts[i].name = name.trim().clone()
+        }
+        return true
+    }
+    false
+}
+
+pub fn set_account_unified(mut ws: Workspace, id: str, unified: bool) -> bool {
+    if ws.find_account_index(id.clone()) is .Some(i) {
+        ws.accounts[i].unified = unified
+        return true
+    }
+    false
+}
+
+pub fn mark_account_error(mut ws: Workspace, id: str, message: str) -> bool {
+    if ws.find_account_index(id.clone()) is .Some(i) {
+        ws.accounts[i].connected = false
+        ws.accounts[i].lastError = message.clone()
+        return true
+    }
+    false
+}
+
+pub fn mark_account_ok(mut ws: Workspace, id: str, now: i64) -> bool {
+    if ws.find_account_index(id.clone()) is .Some(i) {
+        ws.accounts[i].connected = true
+        ws.accounts[i].lastError = ""
+        ws.accounts[i].lastSync = now
+        return true
+    }
+    false
+}
+
+pub fn account_messages(ws: Workspace, accountId: str) -> Vec<Message> {
+    let out: Vec<Message> = []
+    for m in ws.messages { if m.accountId == accountId { out.push(m.clone()) } }
+    out
+}
+
+pub fn remove_account(mut ws: Workspace, id: str) -> bool {
+    if ws.find_account_index(id.clone()) is .None { return false }
+    let _ = cleanup_account(mut ws, id.clone())
+
+    let msgs: Vec<Message> = []
+    for m in ws.messages { if m.accountId != id { msgs.push(m.clone()) } }
+    ws.messages = msgs
+
+    let drafts: Vec<Draft> = []
+    for d in ws.drafts { if d.accountId != id { drafts.push(d.clone()) } }
+    ws.drafts = drafts
+
+    let contacts: Vec<Contact> = []
+    for c in ws.contacts { if c.accountId != id { contacts.push(c.clone()) } }
+    ws.contacts = contacts
+
+    let sigs: Vec<Signature> = []
+    for s in ws.signatures { if s.accountId != id { sigs.push(s.clone()) } }
+    ws.signatures = sigs
+
+    let events: Vec<CalendarEvent> = []
+    for e in ws.events { if e.accountId != id { events.push(e.clone()) } }
+    ws.events = events
+
+    let sessions: Vec<WorkSession> = []
+    for s in ws.workSessions { if s.accountId != id { sessions.push(s.clone()) } }
+    ws.workSessions = sessions
+
+    let reminders: Vec<ReplyReminder> = []
+    for r in ws.reminders { if r.accountId != id { reminders.push(r.clone()) } }
+    ws.reminders = reminders
+
+    let outbox: Vec<OutboxItem> = []
+    for o in ws.outbox { if o.accountId != id { outbox.push(o.clone()) } }
+    ws.outbox = outbox
+
+    let oauth: Vec<OAuthToken> = []
+    for t in ws.oauth { if t.accountId != id { oauth.push(t.clone()) } }
+    ws.oauth = oauth
+
+    let accounts: Vec<Account> = []
+    for a in ws.accounts { if a.id != id { accounts.push(a.clone()) } }
+    ws.accounts = accounts
+    true
+}
+
+pub fn unify_accounts(ws: Workspace) -> Vec<Account> {
+    let out: Vec<Account> = []
+    for a in ws.accounts { if a.unified { out.push(a.clone()) } }
+    out
+}

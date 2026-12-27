@@ -1,0 +1,543 @@
+namespace emc2
+
+pub struct ImapReply {
+    pub text: str = ""
+    pub literals: Vec<str> = []
+    pub status: str = ""
+    pub ok: bool = false
+}
+
+pub fn quote_imap(s: str) -> str {
+    "\"${s.replace("\\", "\\\\").replace("\"", "\\\"")}\""
+}
+
+priv fn line_has_literal(line: str) -> Option<u64> {
+    let t = line.trim_end().clone()
+    if !t.ends_with("}") { return .None }
+    let open = try { t.rfind("{")? } catch { _ => return .None }
+    let digits = t[open + 1u64..t.len() - 1u64].clone()
+    if digits.is_empty() { return .None }
+    let n = std.num.parse_u64(digits) catch { _ => return .None }
+    .Some(n)
+}
+
+pub fn imap_command(move stream: tls.io.Stream, move rx: std.bytes.Bytes, tag: str, command: str, timeout_ms: u64) -> (tls.io.Stream, std.bytes.Bytes, ImapReply) needs { std.sys.Clock, std.sys.Net } fails { NetError } {
+    let line = "${tag} ${command}\r\n"
+    let current = tls_write(stream, line)?
+    let reply = ImapReply {}
+    let buf = rx
+    let current = current
+    loop {
+        let (s2, rx2, maybe) = tls_read_until(current, buf.clone(), "\r\n", timeout_ms)?
+        current = s2
+        buf = rx2
+        let got = match maybe { .Some(v) => v, .None => break }
+        let trimmed = got.trim_end().clone()
+        let lit = match line_has_literal(trimmed.clone()) { .Some(n) => n, .None => 0u64 }
+        reply.text.push(got.clone())
+        if lit > 0u64 {
+            let (s3, rx3, content) = tls_read_exact(current, buf.clone(), lit, timeout_ms)?
+            current = s3
+            buf = rx3
+            reply.literals.push(content.clone())
+            reply.text.push("\n")
+        }
+        if trimmed.starts_with(tag.clone()) && trimmed.len() > tag.len() && trimmed.byte(tag.len()) == 32u8 {
+            let rest = trimmed[tag.len() + 1u64..trimmed.len()].clone()
+            reply.status = rest.clone()
+            reply.ok = ascii_lower(rest.clone()).starts_with("ok")
+            break
+        }
+    }
+    (current, buf, reply)
+}
+
+pub fn decode_header_words(value: str) -> str {
+    if !value.contains("=?") { return value.clone() }
+    let out = ""
+    let i: u64 = 0u64
+    while i < value.len() {
+        let start = try { value.find_from("=?", i)? } catch { _ => {
+            out.push(value[i..value.len()].clone())
+            break
+        } }
+        out.push(value[i..start].clone())
+        let end = try { value.find_from("?=", start + 2u64)? } catch { _ => {
+            out.push(value[start..value.len()].clone())
+            break
+        } }
+        let token = value[start + 2u64..end].clone()
+        let parts = token.split("?")
+        let decoded = if parts.len() >= 3u64 {
+            let charset = ascii_lower(parts[0].clone())
+            let enc = ascii_upper(parts[1].clone())
+            let payload = parts[2].clone()
+            if enc == "B" {
+                let bytes = std.enc.base64_decode_vec(payload, std.enc.Base64.Standard) catch { _ => [] }
+                if charset == "UTF-8" || charset == "UTF8" { std.text.from_utf8_lossy(bytes.view_of()) } else { std.text.from_utf8_lossy(bytes.view_of()) }
+            } else {
+                decode_q_payload(payload)
+            }
+        } else { value[start..end + 2u64].clone() }
+        out.push(decoded)
+        i = end + 2u64
+    }
+    out
+}
+
+pub fn decode_q_payload(payload: str) -> str {
+    let out = ""
+    let i: u64 = 0u64
+    while i < payload.len() {
+        if payload.byte(i) == 95u8 {
+            out.push(" ")
+            i += 1u64
+        } else if payload.byte(i) == 61u8 && i + 2u64 < payload.len() {
+            let hex = payload[i + 1u64..i + 3u64].clone()
+            let bytes = try { std.enc.hex_decode_vec(hex.clone())? } catch { _ => [] }
+            if bytes.len() == 1u64 { out.push(std.text.from_utf8_lossy(bytes.view_of())) }
+            i += 3u64
+        } else {
+            out.push(payload[i..i + 1u64].clone())
+            i += 1u64
+        }
+    }
+    out
+}
+
+pub fn parse_address(value: str) -> (str, str) {
+    let v = value.trim()
+    let lt = try { v.find("<")? } catch { _ => return ("", v.clone()) }
+    let gt = try { v.rfind(">")? } catch { _ => return ("", v.clone()) }
+    let name = v[0u64..lt].trim().clone()
+    let addr = v[lt + 1u64..gt].trim().clone()
+    (name, addr)
+}
+
+pub fn parse_rfc2822(s: str) -> Option<i64> {
+    // Examples: "Mon, 27 Dec 2026 15:17:36 +0100" or without weekday.
+    let cleaned = s.trim().replace(",", " ")
+    let parts: Vec<str> = []
+    for p in cleaned.split(" ") { if !p.is_empty() { parts.push(p.clone()) } }
+    if parts.len() < 5u64 { return .None }
+    // Find the month token.
+    let months = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
+    let month_idx: Option<u64> = .None
+    let pos: u64 = 0u64
+    for i in 0..parts.len() {
+        let p = ascii_lower(parts[i].clone())
+        for mi in 0..12u64 {
+            if p == months[mi] { month_idx = .Some(mi); pos = i; break }
+        }
+        if month_idx is .Some(_) { break }
+    }
+    let mi = match month_idx { .Some(v) => v, .None => return .None }
+    if pos == 0u64 || pos + 3u64 >= parts.len() { return .None }
+    let day = std.num.parse_u64(parts[pos - 1u64].clone()) catch { _ => return .None }
+    let year = std.num.parse_i64(parts[pos + 1u64].clone()) catch { _ => return .None }
+    let time_parts = parts[pos + 2u64].clone().split(":")
+    if time_parts.len() < 2u64 { return .None }
+    let hour = std.num.parse_u64(time_parts[0].clone()) catch { _ => 0u64 }
+    let minute = std.num.parse_u64(time_parts[1].clone()) catch { _ => 0u64 }
+    let second = if time_parts.len() >= 3u64 { std.num.parse_u64(time_parts[2].clone()) catch { _ => 0u64 } } else { 0u64 }
+    let offset_min: i64 = 0i64
+    if pos + 3u64 < parts.len() {
+        let tz = parts[pos + 3u64].clone()
+        if tz.len() >= 5u64 && (tz.byte(0) == 43u8 || tz.byte(0) == 45u8) {
+            let hh = std.num.parse_u64(tz[1u64..3u64].clone()) catch { _ => 0u64 }
+            let mm = std.num.parse_u64(tz[3u64..5u64].clone()) catch { _ => 0u64 }
+            let sign: i64 = if tz.byte(0) == 45u8 { -1i64 } else { 1i64 }
+            offset_min = sign * (hh.to_i64() * 60i64 + mm.to_i64())
+        }
+    }
+    let date = std.time.date(year.to_i32(), std.time.Month((mi + 1u64).to_u8()), std.time.Day(day.to_u8())) catch { _ => return .None }
+    let days = std.time.days_from_civil(date)
+    .Some(days * 86400000i64 + ((hour * 60u64 + minute) * 60u64 + second).to_i64() * 1000i64 - offset_min * 60000i64)
+}
+
+priv fn month_num(n: u64) -> u8 { n.to_u8() }
+
+pub struct ParsedHeaders {
+    pub fromName: str = ""
+    pub fromEmail: str = ""
+    pub to: str = ""
+    pub cc: str = ""
+    pub subject: str = ""
+    pub date: i64 = 0i64
+    pub messageId: str = ""
+    pub unsubscribe: Option<Unsubscribe> = .None
+    pub contentType: str = "text/plain"
+    pub boundary: str = ""
+    pub transferEncoding: str = ""
+}
+
+pub fn parse_headers(raw: str) -> ParsedHeaders {
+    let out = ParsedHeaders {}
+    // Unfold folded header lines.
+    let unfolded = ""
+    for line in raw.split("\r\n") {
+        if line.starts_with(" ") || line.starts_with("\t") {
+            unfolded.push(" ")
+            unfolded.push(line.trim().clone())
+        } else {
+            if unfolded.len() > 0u64 { unfolded.push("\r\n") }
+            unfolded.push(line.clone())
+        }
+    }
+    for line in unfolded.split("\r\n") {
+        let colon = try { line.find(":")? } catch { _ => continue }
+        let name = ascii_lower(line[0u64..colon].trim().clone())
+        let value = decode_header_words(line[colon + 1u64..line.len()].trim().clone())
+        match name.clone() {
+            "from" => {
+                let parsed = parse_address(value.clone())
+                out.fromName = parsed.0
+                out.fromEmail = parsed.1
+            }
+            "to" => out.to = value.clone(),
+            "cc" => out.cc = value.clone(),
+            "subject" => out.subject = value.clone(),
+            "date" => { if parse_rfc2822(value.clone()) is .Some(ts) { out.date = ts } }
+            "message-id" => out.messageId = value.trim().clone(),
+            "content-type" => {
+                let lower = ascii_lower(value.clone())
+                let semi = try { lower.find(";")? } catch { _ => lower.len() }
+                out.contentType = lower[0u64..semi].trim().clone()
+                if attr_value(value.clone(), "boundary".clone()) is .Some(b) { out.boundary = b }
+            }
+            "content-transfer-encoding" => out.transferEncoding = ascii_lower(value.trim().clone()),
+            "list-unsubscribe" => {
+                let target = first_unsubscribe_target(value.clone())
+                if target is .Some(t) {
+                    let lower = ascii_lower(t.clone())
+                    let kind = if lower.starts_with("mailto:") { "mailto" } else if lower.starts_with("https://") { "https" } else { "http" }
+                    out.unsubscribe = Option.Some(Unsubscribe { kind, target: t })
+                }
+            }
+            _ => ()
+        }
+    }
+    out
+}
+
+pub fn first_unsubscribe_target(value: str) -> Option<str> {
+    let lt = try { value.find("<")? } catch { _ => return .None }
+    let gt = try { value.find_from(">", lt + 1u64)? } catch { _ => return .None }
+    .Some(value[lt + 1u64..gt].trim().clone())
+}
+
+pub fn decode_transfer(body: str, encoding: str) -> str {
+    if encoding == "base64" {
+        let compact = body.replace("\r", "").replace("\n", "")
+        let bytes = std.enc.base64_decode_vec(compact, std.enc.Base64.Standard) catch { _ => return body.clone() }
+        return std.text.from_utf8_lossy(bytes.view_of())
+    }
+    if encoding == "quoted-printable" {
+        let out = ""
+        let i: u64 = 0u64
+        while i < body.len() {
+            let b = body.byte(i)
+            if b == 61u8 {
+                if i + 1u64 < body.len() && body.byte(i + 1u64) == 13u8 { i += 3u64; continue }
+                if i + 1u64 < body.len() && body.byte(i + 1u64) == 10u8 { i += 2u64; continue }
+                if i + 2u64 < body.len() {
+                    let hex = body[i + 1u64..i + 3u64].clone()
+                    let bytes = try { std.enc.hex_decode_vec(hex.clone())? } catch { _ => [] }
+                    if bytes.len() == 1u64 {
+                        out.push(std.text.from_utf8_lossy(bytes.view_of()))
+                        i += 3u64
+                        continue
+                    }
+                }
+            }
+            out.push(body[i..i + 1u64].clone())
+            i += 1u64
+        }
+        return out
+    }
+    body.clone()
+}
+
+pub struct DecodedBody {
+    pub text: str = ""
+    pub html: str = ""
+}
+
+pub fn decode_body(raw: str, headers: ParsedHeaders) -> DecodedBody {
+    let out = DecodedBody {}
+    if headers.contentType.starts_with("multipart/") && !headers.boundary.is_empty() {
+        let marker = "--${headers.boundary}"
+        let pieces = raw.split(marker.clone())
+        let plain: Option<str> = .None
+        let html: Option<str> = .None
+        for i in 1..pieces.len() {
+            let piece = pieces[i].clone()
+            if piece.starts_with("--") { break }
+            let sep = try { piece.find("\r\n\r\n")? } catch { _ => continue }
+            let part_headers = parse_headers(piece[0u64..sep].clone())
+            let part_body = piece[sep + 4u64..piece.len()].clone()
+            let decoded = decode_transfer(part_body.trim_end().clone(), part_headers.transferEncoding.clone())
+            if part_headers.contentType.starts_with("text/plain") { plain = Option.Some(decoded) }
+            else if part_headers.contentType.starts_with("text/html") { html = Option.Some(decoded) }
+        }
+        match plain {
+            .Some(t) => { out.text = t; if html is .Some(h) { out.html = h } }
+            .None => match html {
+                .Some(h) => { out.html = h.clone(); out.text = analyze_html(h).text }
+                .None => ()
+            }
+        }
+        return out
+    }
+    let decoded = decode_transfer(raw.clone(), headers.transferEncoding.clone())
+    if headers.contentType.starts_with("text/html") {
+        out.html = decoded.clone()
+        out.text = analyze_html(decoded).text
+    } else {
+        out.text = decoded
+    }
+    out
+}
+
+pub struct ImapSyncReport {
+    pub fetched: u64 = 0u64
+    pub added: u64 = 0u64,
+    pub updated: u64 = 0u64,
+    pub error: str = "",
+}
+
+pub fn account_has_imap(a: Account) -> bool {
+    !a.incomingHost.is_empty() && !a.username.is_empty() && !a.password.is_empty()
+}
+
+pub fn sync_account_imap(mut ws: Workspace, accountId: str, limit: u64, timeout_ms: u64) -> ImapSyncReport needs { std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { NetError } {
+    let report = ImapSyncReport {}
+    let account = match ws.find_account_index(accountId.clone()) {
+        .Some(i) => ws.accounts[i].clone()
+        .None => { report.error = "Account not found".clone(); return report }
+    }
+    if !account_has_imap(account.clone()) { report.error = "Account is missing IMAP settings".clone(); return report }
+    let (stream0, rx0) = tls_dial(account.incomingHost.clone(), account.incomingPort, timeout_ms)?
+    let stream = stream0
+    let rx = rx0
+    let (s1, r1, _) = tls_read_until(stream, rx, "\r\n", timeout_ms)?
+    let (s2, r2, reply) = imap_command(s1, r1, "A001", "LOGIN ${quote_imap(account.username.clone())} ${quote_imap(account.password.clone())}", timeout_ms)?
+    if !reply.ok { s2.close(); report.error = "IMAP login rejected".clone(); return report }
+    let stream = s2
+    let rx = r2
+    let counter: u64 = 2u64
+    for folder in ["INBOX"] {
+        let tag = "A${counter}"
+        let (s3, r3, sel) = imap_command(stream, rx.clone(), tag, "SELECT ${quote_imap(folder.clone())}", timeout_ms)?
+        stream = s3
+        rx = r3
+        counter += 1u64
+        if !sel.ok { continue }
+        let tag2 = "A${counter}"
+        let (s4, r4, search) = imap_command(stream, rx.clone(), tag2, "UID SEARCH ALL", timeout_ms)?
+        stream = s4
+        rx = r4
+        counter += 1u64
+        let uids = parse_search_uids(search.text.clone())
+        let start = if uids.len() > limit { uids.len() - limit } else { 0u64 }
+        let idx = start
+        while idx < uids.len() {
+            let uid = uids[idx]
+            let tag3 = "A${counter}"
+            let (s5, r5, hdr_reply) = imap_command(stream, rx.clone(), tag3, "UID FETCH ${uid} (UID FLAGS BODY.PEEK[HEADER])", timeout_ms)?
+            stream = s5
+            rx = r5
+            counter += 1u64
+            if hdr_reply.literals.len() == 0u64 { idx += 1u64; continue }
+            let header_text = hdr_reply.literals[0].clone()
+            let headers = parse_headers(header_text)
+            let tag4 = "A${counter}"
+            let (s6, r6, body_reply) = imap_command(stream, rx.clone(), tag4, "UID FETCH ${uid} BODY.PEEK[TEXT]", timeout_ms)?
+            stream = s6
+            rx = r6
+            counter += 1u64
+            let raw_body = if body_reply.literals.len() > 0u64 { body_reply.literals[0].clone() } else { "" }
+            let decoded = decode_body(raw_body, headers.clone())
+            let seen = ascii_lower(hdr_reply.text.clone()).contains("\\seen")
+            report.fetched += 1u64
+            let existing: Option<u64> = .None
+            for i in 0..ws.messages.len() {
+                if ws.messages[i].accountId == account.id && ws.messages[i].imapUid == uid { existing = .Some(i) }
+            }
+            if existing is .Some(i) {
+                ws.messages[i].read = seen
+                ws.messages[i].body = decoded.text.clone()
+                if !decoded.html.is_empty() { ws.messages[i].html = decoded.html.clone() }
+                report.updated += 1u64
+            } else {
+                let id = ws.new_id("msg")
+                let snippet = truncate_text(decoded.text.clone(), 120u64)
+                let msg = Message {
+                    id: id.clone(),
+                    accountId: account.id.clone(),
+                    threadId: headers.messageId.clone(),
+                    direction: "received",
+                    mailbox: "inbox",
+                    fromName: headers.fromName.clone(),
+                    fromEmail: headers.fromEmail.clone(),
+                    to: headers.to.clone(),
+                    cc: headers.cc.clone(),
+                    subject: headers.subject.clone(),
+                    snippet: snippet.clone(),
+                    body: decoded.text.clone(),
+                    date: if headers.date == 0i64 { now_ms() } else { headers.date },
+                    category: "primary",
+                    read: seen,
+                    important: false,
+                    pinned: false,
+                    handled: false,
+                    handledBy: "",
+                    handledReason: "",
+                    snoozedUntil: .None,
+                    labels: [],
+                    attachments: [],
+                    unsubscribe: headers.unsubscribe.clone(),
+                    messageId: headers.messageId.clone(),
+                    manualCategory: false,
+                    html: decoded.html.clone(),
+                    remoteImages: if !decoded.html.is_empty() { analyze_html(decoded.html.clone()).images } else { [] },
+                    bodyUnavailable: false,
+                    imapUid: uid,
+                }
+                let sorted = sort_message(ws.clone(), msg)
+                ws.messages.push(sorted)
+                report.added += 1u64
+            }
+            idx += 1u64
+        }
+    }
+    stream.close()
+    if report.error.is_empty() { let _ = mark_account_ok(mut ws, accountId, now_ms()); }
+    report
+}
+
+pub fn parse_search_uids(text: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for line in text.split("\r\n") {
+        if ascii_lower(line.clone()).starts_with("* search") {
+            let rest = line[8u64..line.len()].clone()
+            for tok in rest.trim().split(" ") {
+                if tok.is_empty() { continue }
+                let n = std.num.parse_u64(tok.clone()) catch { _ => continue }
+                out.push(n)
+            }
+        }
+    }
+    out
+}
+
+pub fn imap_append(account: Account, folder: str, message_rfc: str, timeout_ms: u64) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    if !account_has_imap(account.clone()) { return false }
+    let (s0, r0) = tls_dial(account.incomingHost.clone(), account.incomingPort, timeout_ms) catch { _ => return false }
+    let stream = s0
+    let rx = r0
+    let (s1, r1, _) = tls_read_until(stream, rx, "\r\n", timeout_ms) catch { _ => return false }
+    let (s2, r2, login) = imap_command(s1, r1.clone(), "A001", "LOGIN ${quote_imap(account.username.clone())} ${quote_imap(account.password.clone())}", timeout_ms) catch { _ => return false }
+    if !login.ok { s2.close(); return false }
+    let len = message_rfc.len()
+    let (s3, r3, appended) = imap_command(s2, r2.clone(), "A002", "APPEND ${quote_imap(folder)} (\\Seen) {${len}}", timeout_ms) catch { _ => return false }
+    let _ = r3
+    s3.close()
+    appended.ok
+}
+
+pub fn imap_move_uid(account: Account, uid: u64, folder: str, timeout_ms: u64) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    if uid == 0u64 || !account_has_imap(account.clone()) { return false }
+    let (s0, r0) = tls_dial(account.incomingHost.clone(), account.incomingPort, timeout_ms) catch { _ => return false }
+    let (s1, r1, _) = tls_read_until(s0, r0, "\r\n", timeout_ms) catch { _ => return false }
+    let (s2, r2, login) = imap_command(s1, r1.clone(), "A001", "LOGIN ${quote_imap(account.username.clone())} ${quote_imap(account.password.clone())}", timeout_ms) catch { _ => return false }
+    if !login.ok { s2.close(); return false }
+    let (s3, r3, _) = imap_command(s2, r2.clone(), "A002", "SELECT ${quote_imap("INBOX".clone())}", timeout_ms) catch { _ => return false }
+    let (s4, r4, moved) = imap_command(s3, r3.clone(), "A003", "UID MOVE ${uid} ${quote_imap(folder)}", timeout_ms) catch { _ => return false }
+    let _ = r4
+    s4.close()
+    moved.ok
+}
+
+pub fn imap_set_seen(account: Account, uid: u64, seen: bool, timeout_ms: u64) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    if uid == 0u64 || !account_has_imap(account.clone()) { return false }
+    let (s0, r0) = tls_dial(account.incomingHost.clone(), account.incomingPort, timeout_ms) catch { _ => return false }
+    let (s1, r1, _) = tls_read_until(s0, r0, "\r\n", timeout_ms) catch { _ => return false }
+    let (s2, r2, login) = imap_command(s1, r1.clone(), "A001", "LOGIN ${quote_imap(account.username.clone())} ${quote_imap(account.password.clone())}", timeout_ms) catch { _ => return false }
+    if !login.ok { s2.close(); return false }
+    let (s3, r3, _) = imap_command(s2, r2.clone(), "A002", "SELECT ${quote_imap("INBOX".clone())}", timeout_ms) catch { _ => return false }
+    let flag = if seen { "+FLAGS (\\Seen)" } else { "-FLAGS (\\Seen)" }
+    let (s4, r4, stored) = imap_command(s3, r3.clone(), "A003", "UID STORE ${uid} ${flag}", timeout_ms) catch { _ => return false }
+    let _ = r4
+    s4.close()
+    stored.ok
+}
+
+pub fn imap_search_fetch(mut ws: Workspace, accountId: str, query: str, limit: u64, timeout_ms: u64) -> ImapSyncReport needs { std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { NetError } {
+    let report = ImapSyncReport {}
+    let account = match ws.find_account_index(accountId.clone()) { .Some(i) => ws.accounts[i].clone(), .None => { report.error = "Account not found".clone(); return report } }
+    if !account_has_imap(account.clone()) { report.error = "Account is missing IMAP settings".clone(); return report }
+    let (stream0, rx0) = tls_dial(account.incomingHost.clone(), account.incomingPort, timeout_ms)?
+    let (s1, r1, _) = tls_read_until(stream0, rx0, "\r\n", timeout_ms)?
+    let (s2, r2, login) = imap_command(s1, r1, "A001", "LOGIN ${quote_imap(account.username.clone())} ${quote_imap(account.password.clone())}", timeout_ms)?
+    if !login.ok { s2.close(); report.error = "IMAP login rejected".clone(); return report }
+    let (s3, r3, _sel) = imap_command(s2, r2, "A002", "SELECT \"INBOX\"", timeout_ms)?
+    let escaped = query.replace("\\", "\\\\").replace("\"", "\\\"")
+    let (s4, r4, search) = imap_command(s3, r3, "A003", "UID SEARCH TEXT \"${escaped}\"", timeout_ms)?
+    let stream = s4
+    let rx = r4
+    let uids = parse_search_uids(search.text.clone())
+    let start = if uids.len() > limit { uids.len() - limit } else { 0u64 }
+    let idx = start
+    let counter: u64 = 4u64
+    while idx < uids.len() {
+        let uid = uids[idx]
+        let (s5, r5, hdr_reply) = imap_command(stream, rx.clone(), "A${counter}", "UID FETCH ${uid} (UID FLAGS BODY.PEEK[HEADER])", timeout_ms)?
+        stream = s5
+        rx = r5
+        counter += 1u64
+        if hdr_reply.literals.len() == 0u64 { idx += 1u64; continue }
+        let headers = parse_headers(hdr_reply.literals[0].clone())
+        let (s6, r6, body_reply) = imap_command(stream, rx.clone(), "A${counter}", "UID FETCH ${uid} BODY.PEEK[TEXT]", timeout_ms)?
+        stream = s6
+        rx = r6
+        counter += 1u64
+        let raw_body = if body_reply.literals.len() > 0u64 { body_reply.literals[0].clone() } else { "" }
+        let decoded = decode_body(raw_body, headers.clone())
+        report.fetched += 1u64
+        let exists: Option<u64> = .None
+        for i in 0..ws.messages.len() { if ws.messages[i].accountId == account.id && ws.messages[i].imapUid == uid { exists = .Some(i) } }
+        if exists is .Some(i) {
+            ws.messages[i].body = decoded.text.clone()
+            report.updated += 1u64
+        } else {
+            let id = ws.new_id("msg")
+            let msg = Message {
+                id: id.clone(),
+                accountId: account.id.clone(),
+                threadId: headers.messageId.clone(),
+                direction: "received",
+                mailbox: "inbox",
+                fromName: headers.fromName.clone(),
+                fromEmail: headers.fromEmail.clone(),
+                to: headers.to.clone(),
+                cc: headers.cc.clone(),
+                subject: headers.subject.clone(),
+                snippet: truncate_text(decoded.text.clone(), 120u64),
+                body: decoded.text.clone(),
+                date: if headers.date == 0i64 { now_ms() } else { headers.date },
+                category: "primary",
+                read: false,
+                unsubscribe: headers.unsubscribe.clone(),
+                messageId: headers.messageId.clone(),
+                html: decoded.html.clone(),
+                imapUid: uid,
+            }
+            ws.messages.push(sort_message(ws.clone(), msg))
+            report.added += 1u64
+        }
+        idx += 1u64
+    }
+    stream.close()
+    report
+}

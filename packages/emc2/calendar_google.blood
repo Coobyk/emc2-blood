@@ -1,0 +1,115 @@
+namespace emc2
+
+pub struct GCalResult {
+    pub pulled: u64 = 0u64,
+    pub pushed: u64 = 0u64,
+    pub error: str = "",
+}
+
+pub fn gcal_list(token: str, timeMin: str, timeMax: str, accountId: str) -> Vec<CalendarEvent> needs { http.Client } {
+    let url = "https://www.googleapis.com/calendar/v3/calendars/primary/events?singleEvents=true&orderBy=startTime&timeMin=${url_encode(timeMin)}&timeMax=${url_encode(timeMax)}"
+    let req = http.ClientRequest.get(url.clone()).with_bearer(token.clone()) catch { _ => return [] }
+    let resp = http.Client.execute(req) catch { _ => return [] }
+    if !resp.is_ok() { return [] }
+    let text = resp.text() catch { _ => return [] }
+    let cursor = std.json.Cursor.new(std.bytes.of_str(text.clone()).view_of())
+    let out: Vec<CalendarEvent> = []
+    let items = try { cursor.field("items".clone())? } catch { _ => return out }
+    let c = items
+    loop {
+        let elem = try { c.next_elem()? } catch { _ => break }
+        let item = match elem { .Some(e) => e, .None => break }
+        let id = try { item.opt_str("id".clone())? } catch { _ => .None } ?? ""
+        let summary = try { item.opt_str("summary".clone())? } catch { _ => .None } ?? ""
+        let start = try { item.field("start".clone())? } catch { _ => std.json.Cursor.new([]) }
+        let end = try { item.field("end".clone())? } catch { _ => std.json.Cursor.new([]) }
+        let start_date = try { start.opt_str("date".clone())? } catch { _ => .None }
+        let start_dt = try { start.opt_str("dateTime".clone())? } catch { _ => .None }
+        let end_date = try { end.opt_str("date".clone())? } catch { _ => .None }
+        let end_dt = try { end.opt_str("dateTime".clone())? } catch { _ => .None }
+        let allDay = start_date is .Some(_)
+        let date = if allDay { start_date ?? "" } else { (start_dt ?? "").clone()[0u64..10u64].clone() }
+        let startMin: u32 = if allDay { 0u32 } else { minutes_from_iso(start_dt ?? "") }
+        let endMin: u32 = if allDay || end_date is .Some(_) { 0u32 } else { minutes_from_iso(end_dt ?? "") }
+        let ev = CalendarEvent {
+            id: "gcal_${id}",
+            title: summary,
+            date,
+            allDay,
+            startMin,
+            endMin,
+            accountId: accountId.clone(),
+            googleId: id.clone(),
+            etag: (try { item.opt_str("etag".clone())? } catch { _ => .None }) ?? "",
+            htmlLink: (try { item.opt_str("htmlLink".clone())? } catch { _ => .None }) ?? "",
+        }
+        if !ev.date.is_empty() { out.push(ev) }
+    }
+    out
+}
+
+priv fn minutes_from_iso(dt: str) -> u32 {
+    if dt.len() < 16u64 { return 0u32 }
+    let h = std.num.parse_u64(dt[11u64..13u64].clone()) catch { _ => 0u64 }
+    let m = std.num.parse_u64(dt[14u64..16u64].clone()) catch { _ => 0u64 }
+    (h * 60u64 + m).to_u32()
+}
+
+pub fn gcal_push(token: str, ev: CalendarEvent) -> Option<str> needs { http.Client } {
+    let compact = ev.date.clone().replace("-", "")
+    let start = if ev.allDay { "{\"date\":${json_q(ev.date.clone())}}" } else { "{\"dateTime\":${json_q("${ev.date}T${pad2(ev.startMin.to_u64() / 60u64)}:${pad2(ev.startMin.to_u64() % 60u64)}:00Z")}}" }
+    let end = if ev.allDay { "{\"date\":${json_q(ev.date.clone())}}" } else { "{\"dateTime\":${json_q("${ev.date}T${pad2(ev.endMin.to_u64() / 60u64)}:${pad2(ev.endMin.to_u64() % 60u64)}:00Z")}}" }
+    let body = "{\"summary\":${json_q(ev.title.clone())},\"description\":${json_q(ev.notes.clone())},\"start\":${start},\"end\":${end}}"
+    let url = if ev.googleId.is_empty() { "https://www.googleapis.com/calendar/v3/calendars/primary/events".clone() } else { "https://www.googleapis.com/calendar/v3/calendars/primary/events/${ev.googleId}".clone() }
+    let req = if ev.googleId.is_empty() {
+        http.ClientRequest.post(url.clone())
+    } else {
+        http.ClientRequest.put(url.clone())
+    }
+    let with_auth = req.with_bearer(token.clone()) catch { _ => return .None }
+    let resp = http.Client.execute(with_auth.with_json_body(body)) catch { _ => return .None }
+    if !resp.is_ok() { return .None }
+    let text = resp.text() catch { _ => return .None }
+    let cursor = std.json.Cursor.new(std.bytes.of_str(text.clone()).view_of())
+    .Some((try { cursor.opt_str("id".clone())? } catch { _ => .None }) ?? "")
+}
+
+pub fn sync_google_calendar(mut ws: Workspace, accountId: str) -> GCalResult needs { http.Client, std.sys.Clock } {
+    let result = GCalResult {}
+    let account = match ws.find_account_index(accountId.clone()) { .Some(i) => ws.accounts[i].clone(), .None => { result.error = "Account not found".clone(); return result } }
+    if oauth_provider(account.oauthProvider.clone()) != "google" {
+        result.error = "Google Calendar sync needs a Google account".clone()
+        return result
+    }
+    let fresh = ensure_oauth_token(mut ws.clone(), accountId.clone()) catch { _ => { result.error = "Google token unavailable".clone(); return result } }
+    let today_ms = now_ms()
+    let time_min = "${date_from_days(today_ms / 86400000i64 - 30i64)}T00:00:00Z"
+    let time_max = "${date_from_days(today_ms / 86400000i64 + 90i64)}T00:00:00Z"
+    let remote = gcal_list(fresh.oauthAccess.clone(), time_min, time_max, accountId.clone())
+    for ev in remote {
+        result.pulled += 1u64
+        let existing: Option<u64> = .None
+        for i in 0..ws.events.len() { if ws.events[i].googleId == ev.googleId && !ev.googleId.is_empty() { existing = .Some(i) } }
+        if existing is .Some(i) {
+            ws.events[i].title = ev.title.clone()
+            ws.events[i].date = ev.date.clone()
+            ws.events[i].allDay = ev.allDay
+            ws.events[i].startMin = ev.startMin
+            ws.events[i].endMin = ev.endMin
+            ws.events[i].etag = ev.etag.clone()
+        } else {
+            ws.events.push(ev.clone())
+        }
+    }
+    for i in 0..ws.events.len() {
+        let ev = ws.events[i].clone()
+        if ev.accountId != accountId || ev.googleId.is_empty() && ev.sourceMessageId.is_empty() { continue }
+        if ev.googleId.is_empty() {
+            if gcal_push(fresh.oauthAccess.clone(), ev.clone()) is .Some(gid) {
+                ws.events[i].googleId = gid
+                result.pushed += 1u64
+            }
+        }
+    }
+    result
+}

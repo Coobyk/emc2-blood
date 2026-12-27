@@ -1,0 +1,47 @@
+namespace emc2
+
+pub struct OfferSlot {
+    pub date: str = ""
+    pub startMin: u32 = 0u32
+    pub endMin: u32 = 0u32
+}
+
+pub fn offer_slot_label(s: OfferSlot) -> str {
+    "${s.date} ${pad2(s.startMin.to_u64() / 60u64)}:${pad2(s.startMin.to_u64() % 60u64)}-${pad2(s.endMin.to_u64() / 60u64)}:${pad2(s.endMin.to_u64() % 60u64)}"
+}
+
+pub fn offer_availability(ws: Workspace, date: str, day_start: u32, day_end: u32, min_minutes: u32) -> Vec<OfferSlot> {
+    let out: Vec<OfferSlot> = []
+    let busy: Vec<(u32, u32)> = []
+    for e in ws.events {
+        if e.date == date && !e.allDay { busy.push((e.startMin, e.endMin)) }
+    }
+    for s in ws.workSessions {
+        if s.date == date && s.state == "planned" && s.busy { busy.push((s.startMin, s.endMin)) }
+    }
+    busy.sort_by { (a: (u32, u32), b: (u32, u32)) -> std.Ordering => a.0.cmp(b.0) }
+    let cursor = day_start
+    for (bstart, bend) in busy {
+        if bstart > cursor && bstart - cursor >= min_minutes { out.push(OfferSlot { date: date.clone(), startMin: cursor, endMin: bstart }) }
+        if bend > cursor { cursor = bend }
+    }
+    if day_end > cursor && day_end - cursor >= min_minutes { out.push(OfferSlot { date: date.clone(), startMin: cursor, endMin: day_end }) }
+    out
+}
+
+pub fn offer_slots_text(slots: Vec<OfferSlot>) -> str {
+    let out = ""
+    for s in slots { out.push("- ${offer_slot_label(s)}\n") }
+    out
+}
+
+pub fn offer_draft(ws: Workspace, accountId: str, to: str, subject: str, slots: Vec<OfferSlot>, now: i64) -> Draft {
+    let body = "Hi,\n\nHere are a few times that work for me:\n\n${offer_slots_text(slots)}\nLet me know which works best.\n\n${ws.signature_for(accountId.clone())}"
+    Draft {
+        accountId: accountId.clone(),
+        to: to.clone(),
+        subject: if subject.is_empty() { "Scheduling".clone() } else { subject.clone() },
+        body,
+        updatedAt: now,
+    }
+}

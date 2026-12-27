@@ -26,9 +26,25 @@ pub fn clickable_ids(state: UiState) -> Vec<str> {
         "field:search", "field:composeTo", "field:composeCc", "field:composeBcc", "field:composeSubject",
         "field:composeBody", "field:commands", "field:contactName", "field:contactEmail",
         "field:eventTitle", "field:eventDate", "field:eventStart", "field:eventEnd",
-        "field:importPath", "field:viewName"
+        "field:importPath", "field:viewName",
+        "field:accAddress", "field:accName", "field:accProvider", "field:accHost", "field:accUser", "field:accPassword",
+        "field:sessionTitle", "field:sessionDate", "field:sessionStart", "field:sessionEnd",
+        "field:autoName", "field:autoQuery", "field:autoLabel", "field:autoTab",
+        "field:projectName", "field:projectDecision", "field:themePath", "field:attachPath",
+        "field:setting:googleClientId", "field:setting:googleClientSecret",
+        "field:setting:microsoftClientId", "field:setting:microsoftClientSecret",
+        "field:setting:jevProvider", "field:setting:jevKey", "field:setting:jevEndpoint", "field:setting:jevModel",
+        "field:setting:aiProvider", "field:setting:aiKey", "field:setting:aiEndpoint", "field:setting:aiModel",
+        "field:setting:phonePort", "field:setting:reminderDays", "field:snoozeMin",
+        "accounts:add", "accounts:apply", "accounts:sync",
+        "session:add", "project:add", "project:link", "project:decision",
+        "theme:reset", "theme:import", "autolabel:add", "autolabel:preview",
+        "ai:sort", "ai:reply", "mcp:token", "mcp:toggle", "mcp:serve",
+        "phone:pair", "phone:toggle", "phone:serve", "update:check",
+        "reader:show-images", "reader:remote-search", "reader:reminder", "reader:ai",
+        "compose:attach", "settings:reminder-toggle", "settings:logos"
     ] { ids.push(id.clone()) }
-    for page in ["today", "attention", "inbox", "sent", "archive", "snoozed", "drafts", "scheduled", "handled", "contacts", "calendar", "settings"] {
+    for page in ["today", "attention", "inbox", "sent", "archive", "snoozed", "drafts", "scheduled", "handled", "contacts", "calendar", "sessions", "projects", "settings"] {
         ids.push("nav:${page}")
     }
     ids.push("tab:all")
@@ -38,16 +54,44 @@ pub fn clickable_ids(state: UiState) -> Vec<str> {
         ids.push("tabteach:${c}")
     }
     ids.push("acct:all")
-    for a in state.ws.accounts { ids.push("acct:${a.id}") }
+    for a in state.ws.accounts {
+        ids.push("acct:${a.id}")
+        ids.push("accounts:remove:${a.id}")
+        ids.push("accounts:unify:${a.id}")
+    }
     for m in visible_messages(state.clone()) { ids.push("row:${m.id}") }
     for d in visible_drafts(state.clone()) { ids.push("draft:${d.id}") }
     for v in emc2.pinned_views(state.ws.clone()) { ids.push("view:open:${v.id}") }
-    for c in state.ws.contacts { ids.push("contact:delete:${c.id}") }
+    for c in state.ws.contacts {
+        ids.push("contact:delete:${c.id}")
+        ids.push("contact:edit:${c.id}")
+    }
     for c in state.ws.commitments {
         ids.push("today:done:${c.id}")
         ids.push("today:reopen:${c.id}")
         ids.push("today:waiting:${c.id}")
     }
+    for r in state.ws.reminders {
+        ids.push("reminder:done:${r.id}")
+        ids.push("reminder:reopen:${r.id}")
+        ids.push("reminder:delete:${r.id}")
+    }
+    for s in state.ws.workSessions {
+        ids.push("session:finish:${s.id}")
+        ids.push("session:remove:${s.id}")
+    }
+    for project in state.ws.projects { ids.push("project:open:${project.id}") }
+    for theme in state.ws.customThemes {
+        ids.push("theme:select:${theme.id}")
+        ids.push("theme:delete:${theme.id}")
+    }
+    for label in state.ws.autoLabels { ids.push("autolabel:delete:${label.id}") }
+    for proposal in state.ws.proposals {
+        ids.push("mcp:approve:${proposal.id}")
+        ids.push("mcp:reject:${proposal.id}")
+    }
+    for i in 0..state.compose.attachments.len() { ids.push("compose:remove-att:${i}") }
+    for m in emc2.attention_items(state.ws.clone(), state.nowMs) { ids.push("invite:import:${m.id}") }
     for m in emc2.attention_items(state.ws.clone(), state.nowMs) {
         ids.push("attn:reply:${m.id}")
         ids.push("attn:done:${m.id}")
@@ -72,7 +116,7 @@ priv fn parse_profile(args: Vec<str>) -> Option<str> {
     .None
 }
 
-priv fn run_app() -> u8 needs { ui.WindowHost, std.sys.Host } {
+priv fn run_app() -> u8 needs { ui.WindowHost, std.sys.Host, http.Client } {
     let profile = emc2.Profile.resolve(parse_profile(std.os.args()))
     let ws = profile.load_or_seed() catch {
         _ => {
@@ -196,10 +240,75 @@ priv fn run_app() -> u8 needs { ui.WindowHost, std.sys.Host } {
                 save = true
             } else if state.pending == "search-changed" {
                 state.pending = ""
+            } else if state.pending == "sync-provider" {
+                state.pending = ""
+                let outcome = emc2.sync_all(mut state.ws, "".clone(), 50u64, 15000u64)
+                state.toast = "Synced: +${outcome.added} / ~${outcome.updated}"
+                state.toast_error = outcome.errors.len() > 0u64
+                save = true
+            } else if state.pending == "deliver-outbox" {
+                state.pending = ""
+                let delivered = emc2.deliver_outbox(mut state.ws)
+                if delivered > 0u64 { state.toast = "Delivered ${delivered} message(s)"; state.toast_error = false }
+                save = true
+            } else if state.pending == "ai-sort" {
+                state.pending = ""
+                let provider = state.ws.settings.jevProvider.clone()
+                let changed = emc2.apply_jev_sorting(mut state.ws, provider, state.ws.settings.jevKey.clone(), state.ws.settings.jevEndpoint.clone(), state.ws.settings.jevModel.clone()) catch { _ => 0u64 }
+                state.toast = if changed > 0u64 { "AI sorted ${changed} message(s)" } else { "AI sorting unavailable or nothing to change" }
+                state.toast_error = false
+                save = true
+            } else if state.pending == "ai-reply" {
+                state.pending = ""
+                if state.ws.find_message(state.selected.clone()) is .Some(m) {
+                    let reply = emc2.prepare_reply(state.ws.clone(), m.clone(), "Write a concise reply".clone(), state.ws.settings.aiProvider.clone(), state.ws.settings.aiKey.clone(), state.ws.settings.aiEndpoint.clone(), state.ws.settings.aiModel.clone()) catch { _ => "" }
+                    if !reply.is_empty() {
+                        state.compose = emc2.reply_draft(state.ws.clone(), m.clone(), false, false, m.accountId.clone())
+                        state.compose.body = reply.clone()
+                        state.compose.id = ""
+                        state.page = "compose"
+                        state.reader_open = false
+                        state.toast = "AI reply draft ready"; state.toast_error = false
+                    } else { state.toast = "AI provider unavailable"; state.toast_error = true }
+                }
+            } else if state.pending == "remote-search" {
+                state.pending = ""
+                let account = if state.account.is_empty() { if state.ws.accounts.len() > 0u64 { state.ws.accounts[0].id.clone() } else { "" } } else { state.account.clone() }
+                let added = emc2.remote_search(mut state.ws, account, state.search.clone(), 25u64, 15000u64)
+                state.toast = "Remote search added ${added} message(s)"; state.toast_error = false
+                save = true
+            } else if state.pending == "theme-import" {
+                state.pending = ""
+                let text = std.sys.Fs.read_text(state.theme_path.clone()) catch { _ => "" }
+                if emc2.import_theme(mut state.ws, text) is .Some(theme) {
+                    state.toast = "Theme ${theme.name} imported"; state.toast_error = false; save = true
+                } else { state.toast = "Could not import theme"; state.toast_error = true }
+            } else if state.pending == "attach-file" {
+                state.pending = ""
+                let data = std.sys.Fs.read(state.attach_path.clone()) catch { _ => [] }
+                if data.len() > 0u64 {
+                    let parts = state.attach_path.split("/")
+                    let name = parts[parts.len() - 1u64].clone()
+                    let att = emc2.Attachment { filename: name, size: data.len(), data }
+                    state.compose.attachments.push(att)
+                    if emc2.attachments_over_limit(state.compose.attachments.clone()) {
+                        let len = state.compose.attachments.len()
+                        let _ = try { state.compose.attachments.remove(len - 1u64)? } catch { _ => emc2.Attachment {} }
+                        state.toast = "Attachment limit exceeded"; state.toast_error = true
+                    } else { state.toast = "Attachment added"; state.toast_error = false }
+                    state.attach_path = ""
+                } else { state.toast = "Could not read attachment"; state.toast_error = true }
+            } else if state.pending == "update-check" {
+                state.pending = ""
+                let info = emc2.check_for_updates("0.5.1".clone(), "Coobyk/emc2-rs".clone())
+                if info.error.is_empty() {
+                    state.update_status = if info.available { "Update available: ${info.tag}" } else { "Up to date (${info.tag})" }
+                    state.toast = state.update_status.clone(); state.toast_error = false
+                } else { state.toast = info.error.clone(); state.toast_error = true }
             }
             if state.pending == "" {
                 let released = emc2.release_snoozes(mut state.ws, nowMs)
-                let sent = emc2.tick(mut state.ws, nowMs)
+                let sent = emc2.deliver_outbox(mut state.ws)
                 if released > 0u64 || sent > 0u64 {
                     save = true
                     if sent > 0u64 { state.toast = "Sent ${sent} scheduled message(s)"; state.toast_error = false }
@@ -231,7 +340,7 @@ priv fn run_app() -> u8 needs { ui.WindowHost, std.sys.Host } {
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, ui.WindowHost } {
+    provide { ui.WindowHost, http.Client.Host } {
         run_app()
     }
 }

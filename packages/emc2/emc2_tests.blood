@@ -324,3 +324,198 @@ test "corrupt vault fails closed" {
     let ok = try { decrypt_vault(bytes.clone(), key.view_of())?; true } catch { _ => false }
     assert !ok
 }
+
+test "account crud and cleanup" {
+    let ws = test_ws()
+    let new_acc = Account { name: "New", address: "new@example.test", provider: "gmail" }
+    let acc = add_account(mut ws, mut new_acc, 1000i64)
+    assert ws.accounts.len() == 3u64
+    assert acc.incomingHost == "imap.gmail.com"
+    assert acc.outgoingHost == "smtp.gmail.com"
+    assert rename_account(mut ws, acc.id.clone(), "Renamed")
+    assert (ws.find_account(acc.id.clone()) ?? Account {}).name == "Renamed"
+    assert rename_account(mut ws, acc.id.clone(), "")
+    assert (ws.find_account(acc.id.clone()) ?? Account {}).name == "new@example.test"
+    assert set_account_unified(mut ws, acc.id.clone(), false)
+    assert !(ws.find_account(acc.id.clone()) ?? Account {}).unified
+    assert remove_account(mut ws, "acc_work")
+    assert ws.find_account("acc_work").is_none()
+    assert (ws.find_message("msg_1")).is_none()
+}
+
+test "custom theme save select and import" {
+    let ws = test_ws()
+    let theme = CustomTheme { name: "Ocean", light: builtin_palette_hex(false, "blue".clone()), dark: builtin_palette_hex(true, "blue".clone()) }
+    let saved = save_custom_theme(mut ws, mut theme)
+    assert saved.id.len() > 0u64
+    assert select_theme(mut ws, saved.id.clone())
+    let pal = active_palette_hex(ws.clone(), true)
+    assert pal.frame == 0x141414u32
+    let json = theme_to_json(saved.clone())
+    let imported = import_theme(mut ws, json)
+    assert imported is .Some(_)
+    assert delete_custom_theme(mut ws, saved.id.clone())
+}
+
+test "reply reminders" {
+    let ws = test_ws()
+    ws.settings.replyReminderEnabled = true
+    ws.settings.replyReminderDays = 2u64
+    let rem = create_reminder_for_reply(mut ws, "msg_1", "acc_work", 1790000000000i64)
+    assert rem.id.len() > 0u64
+    assert rem.dueDate == "2026-09-23"
+    let due = due_reminders(ws.clone(), "2026-09-24")
+    assert due.len() == 1u64
+    assert complete_reminder(mut ws, rem.id.clone())
+    assert due_reminders(ws.clone(), "2026-09-24").len() == 0u64
+    assert reopen_reminder(mut ws, rem.id.clone())
+    assert due_reminders(ws.clone(), "2026-09-24").len() == 1u64
+    assert snooze_reminder(mut ws, rem.id.clone(), "2026-09-30")
+    assert due_reminders(ws.clone(), "2026-09-24").len() == 0u64
+    assert delete_reminder(mut ws, rem.id.clone())
+}
+
+test "work sessions validate and reject conflicts" {
+    let ws = test_ws()
+    let session = WorkSession { title: "Focus", accountId: "acc_work", date: "2026-09-23", startMin: 540u32, endMin: 600u32, busy: true }
+    let saved = add_work_session(mut ws, mut session, 1000i64) catch { _ => WorkSession {} }
+    assert saved.id.len() > 0u64
+    let overlap = WorkSession { title: "Overlap", accountId: "acc_work", date: "2026-09-23", startMin: 570u32, endMin: 630u32, busy: true }
+    let conflicted = add_work_session(mut ws, mut overlap, 1000i64) catch { _ => WorkSession {} }
+    assert conflicted.id.is_empty()
+    assert sessions_for_date(ws.clone(), "2026-09-23").len() == 1u64
+    assert finish_session(mut ws, saved.id.clone(), 2000i64)
+    assert sessions_for_date(ws.clone(), "2026-09-23").len() == 1u64
+    assert remove_session(mut ws, saved.id.clone(), 2000i64)
+    assert sessions_for_date(ws.clone(), "2026-09-23").len() == 0u64
+}
+
+test "html analyzer sanitizes scripts links and images" {
+    let html = "<html><head><style>body{}</style><script>alert('x')</script></head><body><p>Hello &amp; welcome</p><a href=\"https://example.test/x\">link</a><img src=\"https://example.test/p.png\"><img src=\"javascript:alert(1)\"><ul><li>One</li><li>Two</li></ul><blockquote>old</blockquote></body></html>"
+    let safe = analyze_html(html)
+    assert safe.text.contains("Hello & welcome")
+    assert !safe.text.contains("alert")
+    assert !safe.text.contains("body{}")
+    assert safe.text.contains("One")
+    assert safe.links.len() == 1u64
+    assert safe.images.len() == 1u64
+    assert safe.images[0] == "https://example.test/p.png"
+    assert decode_entities("&lt;tag&gt; &#65; &#x42;") == "<tag> A B"
+}
+
+test "deep html nesting is truncated" {
+    let html = ""
+    for i in 0..70u64 { html.push("<div>") }
+    html.push("deep")
+    let safe = analyze_html(html)
+    assert safe.truncated
+}
+
+test "mcp grants tools and proposals" {
+    let ws = test_ws()
+    ws.settings.mcpEnabled = true
+    ws.settings.mcpToken = "master-token"
+    let grant = mcp_new_grant(mut ws, "agent", ["acc_work"], ["list_emails", "read_email", "propose_draft", "approve_proposal"], 1000i64)
+    let init = mcp_handle(mut ws, grant.token.clone(), "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\"}", 2000i64)
+    assert init.response.contains("emc2-blood")
+    let list = mcp_handle(mut ws, grant.token.clone(), "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}", 2000i64)
+    assert list.response.contains("list_emails")
+    assert !list.response.contains("archive_email")
+    let denied = mcp_handle(mut ws, "bad-token", "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/list\"}", 2000i64)
+    assert denied.http_status == 401u16
+    let read = mcp_handle(mut ws, grant.token.clone(), "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"read_email\",\"arguments\":{\"id\":\"msg_1\"}}}", 2000i64)
+    assert read.response.contains("Quarterly plan review")
+    let list_mail = mcp_handle(mut ws, grant.token.clone(), "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{\"name\":\"list_emails\",\"arguments\":{\"account\":\"acc_personal\"}}}", 2000i64)
+    assert list_mail.response.contains("Account not granted")
+    let propose = mcp_handle(mut ws, grant.token.clone(), "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"tools/call\",\"params\":{\"name\":\"propose_draft\",\"arguments\":{\"account\":\"acc_work\",\"messageId\":\"msg_1\",\"to\":\"ada@example.test\",\"subject\":\"Re\",\"body\":\"Hi\"}}}", 2000i64)
+    assert propose.response.contains("pending")
+    assert ws.proposals.len() == 1u64
+    let pid = ws.proposals[0].id.clone()
+    let approve = mcp_handle(mut ws, grant.token.clone(), "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{\"name\":\"approve_proposal\",\"arguments\":{\"id\":\"${pid}\"}}}", 2000i64)
+    assert approve.response.contains("draftId")
+    assert ws.drafts.len() == 2u64
+}
+
+test "imap header and body parsing" {
+    let headers = parse_headers("From: Ada Lovelace <ada@example.test>\r\nTo: work@example.test\r\nSubject: =?UTF-8?B?SGVsbG8=?=\r\nDate: Mon, 27 Dec 2026 15:17:36 +0100\r\nMessage-ID: <abc@example.test>\r\nList-Unsubscribe: <https://example.test/u>\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: base64\r\n\r\n")
+    assert headers.fromName == "Ada Lovelace"
+    assert headers.fromEmail == "ada@example.test"
+    assert headers.subject == "Hello"
+    assert headers.date > 0i64
+    assert headers.unsubscribe is .Some(u) && u.kind == "https"
+    let decoded = decode_body("SGVsbG8gd29ybGQ=", headers)
+    assert decoded.text == "Hello world"
+    let uids = parse_search_uids("* SEARCH 41 42 43\r\nA002 OK\r\n")
+    assert uids.len() == 3u64
+    assert uids[2] == 43u64
+}
+
+test "smtp mime and rfc2822" {
+    let mime = build_mime("work@example.test", "ada@example.test", "", "", "Subject", "Body", [], 1790000000000i64, "<id@emc2.local>")
+    assert mime.contains("From: work@example.test")
+    assert mime.contains("Content-Type: text/plain")
+    assert mime.contains("Message-ID: <id@emc2.local>")
+    let date = format_rfc2822(1790000000000i64)
+    assert date.contains("2026")
+    assert date.ends_with("+0000")
+}
+
+test "oauth urls and gmail message parse" {
+    let url = oauth_auth_url("gmail", "cid", "http://127.0.0.1:3333/cb", "state123")
+    assert url.starts_with("https://accounts.google.com/o/oauth2/v2/auth?client_id=cid")
+    assert url.contains("state=state123")
+    let json = "{\"id\":\"abc\",\"threadId\":\"t1\",\"snippet\":\"Snip\",\"internalDate\":\"1790000000000\",\"labelIds\":[\"UNREAD\"],\"payload\":{\"mimeType\":\"text/plain\",\"headers\":[{\"name\":\"From\",\"value\":\"Ada <ada@example.test>\"},{\"name\":\"Subject\",\"value\":\"Hi\"}],\"body\":{\"data\":\"SGVsbG8=\"}}}"
+    let ws = test_ws()
+    let msg = gmail_parse_message(json, "acc_work", ws)
+    assert msg.fromEmail == "ada@example.test"
+    assert msg.subject == "Hi"
+    assert msg.body == "Hello"
+    assert !msg.read
+}
+
+test "invitations parse and rsvp" {
+    let ws = test_ws()
+    let ics = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:1\r\nSUMMARY:Sync\r\nDTSTART:20260927T100000Z\r\nDTEND:20260927T103000Z\r\nORGANIZER;CN=Ada:mailto:ada@example.test\r\nATTENDEE:mailto:work@example.test\r\nEND:VEVENT\r\nEND:VCALENDAR"
+    let invs = parse_ics(ics)
+    assert invs.len() == 1u64
+    assert invs[0].summary == "Sync"
+    assert invs[0].date == "2026-09-27"
+    assert invs[0].startMin == 600u32
+    let ev = invitation_to_event(ws.clone(), invs[0].clone(), "acc_work", "msg_1")
+    let draft = rsvp_draft(ws.clone(), ev.clone(), "acc_work", "accept", 1000i64)
+    assert draft.to == "ada@example.test"
+    assert draft.subject.contains("Accepted")
+    let built = build_ics(ev)
+    assert built.contains("BEGIN:VEVENT")
+}
+
+test "offer availability skips busy sessions and events" {
+    let ws = test_ws()
+    ws.events = [CalendarEvent { id: "e1", title: "Standup", date: "2026-09-23", allDay: false, startMin: 540u32, endMin: 570u32 }]
+    let slots = offer_availability(ws.clone(), "2026-09-23", 540u32, 720u32, 30u32)
+    assert slots.len() == 1u64
+    assert slots[0].startMin == 570u32
+    assert slots[0].endMin == 720u32
+    let draft = offer_draft(ws, "acc_work", "ada@example.test", "Scheduling", slots, 1000i64)
+    assert draft.body.contains("09:30-12:00")
+}
+
+test "sender logo badge and updater versions" {
+    let ws = test_ws()
+    let m = ws.find_message("msg_1") ?? Message {}
+    let badge = sender_badge(ws, m)
+    assert badge.initials == "AL"
+    assert badge.domain == "example.test"
+    assert version_newer("v0.6.0", "0.5.1")
+    assert !version_newer("v0.5.1", "0.5.1")
+    assert parse_version("v0.6.2-rc1") == (0u64, 6u64, 2u64)
+}
+
+test "phone pair page contains inbox summary" {
+    let ws = test_ws()
+    let code = new_pairing_code(mut ws)
+    assert phone_pair_code(ws.clone()) == code
+    let page = phone_page(ws.clone(), code)
+    assert page.contains("Emc2")
+    assert page.contains("unread")
+}

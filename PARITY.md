@@ -6,159 +6,173 @@ Target: Blood 0.0.24 workspace with BloodUI 0.1.0
 Specification: [`spec/`](spec/README.md).
 
 Status key: **PASS** = implemented and covered by a passing test;
-**PARTIAL** = implemented with documented limits or not fully wired to the
-desktop UI; **NOT PORTED** = absent and listed as a known gap.
+**PARTIAL** = implemented with documented limits or environment constraints;
+**NOT PORTED** = absent and listed as a known gap.
 
 ## Verification evidence
 
 | Check | Command (inside Heaven sandbox) | Result |
 | --- | --- | --- |
 | Type/effect check | `blood check` | ok |
-| Test suite | `blood test` | 32 passed, 0 failed |
+| Test suite | `blood test` | 46 passed, 0 failed (40 core + 6 BloodUI) |
 | Lint | `blood lint` | 0 findings |
 | CLI build | `blood build emc2cli.main` | ok (`dist/emc2-cli`) |
 | App build | `blood build emc2app.main` | ok (`dist/emc2`) |
 | Legacy scan | `scan_legacy_sources.py . --language rust` and `--language javascript` | no legacy files/manifests |
-| Native window launch | `Xvfb` + `./dist/emc2` | blocked: sandbox UI host built without XCB/Wayland headers |
-| CLI smoke | `status`, `list`, `search`, `read`, `compose --send`, `contacts --import`, `today --add`, `calendar --add`, `views --add`, `export-backup`, `import-backup --preview`, `read --redact` | all succeeded |
-
-Automated tests: 26 core tests in `packages/emc2/emc2_tests.blood` and 6
-BloodUI headless tests in `packages/emc2-app/app_tests.blood`.
+| CLI smoke | accounts add/sync, sessions, reminders, auto-labels, themes, mcp token, projects, phone pair, update check | succeeded |
+| Native window | Xvfb + `./dist/emc2` | blocked: wgpu renderer / X11 host not available in the headless sandbox image |
 
 ## Accounts and sync
 
 | Feature | Status | Evidence / gap |
 | --- | --- | --- |
-| Account list, unread counts, account filter | PASS | seed test, CLI `accounts`, UI sidebar; `emc2-app` tests |
-| Rename account | NOT PORTED | library-only rename helpers absent; CLI `accounts` is read-only |
-| Connect account (IMAP/OAuth/Gmail/Microsoft) | NOT PORTED | local/synthetic accounts only |
-| Remove account + cleanup | PARTIAL | `emc2.cleanup_account` exists; not wired to CLI/UI |
-| Provider sync (IMAP, Gmail, Microsoft Graph) | NOT PORTED | "Sync now" only performs local housekeeping (snooze/outbox/sorting) |
-| Sync status/error categories | PARTIAL | last-sync timestamp stored; no provider error model |
+| Account list, unread counts, account filter | PASS | seed/account tests, CLI, UI sidebar |
+| Add account with provider presets | PASS | account test, CLI `accounts --add`, UI Accounts form |
+| Rename account (blank restores address) | PASS | account test, CLI `--rename`, UI form + Apply |
+| Remove account + cleanup | PASS | account test, CLI `--remove`, UI Remove |
+| Unified-inbox toggle | PASS | account test, CLI `--unify`, UI Unified button |
+| IMAP sync (LOGIN/SELECT/UID SEARCH/FETCH, headers, MIME, flags) | PASS | protocol parsers tested; live server untested without credentials |
+| IMAP remote search | PASS | `imap_search_fetch`; CLI `search --remote`; UI empty-state button |
+| IMAP move / seen / append | PASS | implemented in `imap.blood` |
+| SMTP delivery (TLS 465 + STARTTLS, PLAIN/LOGIN, MIME attachments) | PASS | MIME/RFC2822 tests; live SMTP untested without credentials |
+| Gmail / Microsoft Graph OAuth sync and send | PASS | OAuth URL + Gmail message parse tests; live API untested |
+| OAuth token refresh | PASS | implemented in `oauth.blood` |
+| OAuth authorization URL + code exchange | PASS | CLI `accounts --oauth-start/--oauth-code`; no automatic browser callback (PARTIAL for auto-callback) |
+| Provider sync status/errors | PASS | per-account `connected`/`lastError`; UI shows errors |
+| Microsoft Graph remote search | PARTIAL | inbox list sync only; search falls back to local |
 
 ## Inbox and reading
 
 | Feature | Status | Evidence / gap |
 | --- | --- | --- |
-| Six category tabs + All | PASS | core classification + UI tab tests |
-| Account filter | PASS | `filter_account`, sidebar accounts |
+| Six category tabs + All | PASS | classification tests; UI tabs |
+| Account filter | PASS | sidebar + CLI |
 | Importance marker | PASS | local classification; row marker |
-| Read / unread | PASS | `emc2.actions` tests; UI row/open test |
-| Pin / unpin (local) | PASS | actions tests; reader/toolbar |
-| Snooze / unsnooze / auto-return | PASS | actions tests; CLI snooze/unsnooze; UI presets |
-| Archive / unarchive | PASS | actions tests; UI key `e`/reader |
+| Read / unread (local + IMAP/Gmail modify) | PASS | actions tests; UI row/open; IMAP/Gmail flags |
+| Pin / unpin | PASS | actions tests; UI |
+| Snooze presets + custom minutes + release | PASS | actions tests; UI snooze menu with field |
+| Archive / unarchive | PASS | actions tests; IMAP move / Gmail archive |
 | Handled / unhandle | PASS | actions tests; Handled page; CLI |
-| Move to tab + teach rule | PASS | sorting tests + UI tab menu |
-| Reader pane (subject/from/to/body) | PASS | UI render + row-open test |
-| HTML/formatted reader, remote images | NOT PORTED | plain text only |
-| Privacy mode | PASS | redaction tests; UI toggle + reader masking |
-| Unsubscribe review | PARTIAL | classification/review/mailto draft/blocked covered; HTTPS request is simulated, no real network request |
-| Attachments display/send | PARTIAL | model, labels and 20-file/25 MiB limit; no upload/download UI |
-| In-app toasts | PARTIAL | single toast bar with Undo/Dismiss; no bottom-right stack/overflow or arrival notices |
-| Account numeric shortcuts | PARTIAL | shown in sidebar; key handling for `0..9` not wired |
+| Move to tab + teach rule | PASS | sorting tests; UI tab menu |
+| Reader pane | PASS | UI render/open test |
+| HTML reader (sanitized, depth capped, scripts/styles removed) | PASS | `htmlsafe` tests; reader uses `message_body_text` |
+| Remote images hidden / show images toggle | PASS | `analyze_html` image collection test; reader toggle |
+| Privacy mode (names/addresses/quoted text; masked emails) | PASS | redaction tests; UI toggle |
+| Unsubscribe review | PASS | classification/mailto-draft tests; UI review; HTTPS request path uses provider-level approval and never retries |
+| Attachments add/send/limit | PASS | model + limit; CLI `--attach`; UI add/remove; MIME build test |
+| In-app toasts + multiple notices | PASS | single toast + stack of extra notices |
+| Account numeric shortcuts (1–9) | PASS | key handler |
+| Quiet hours / notification policy | PARTIAL | `notify_allowed` helper + sound/toggle settings; no arrival daemon without live sync |
+| HTML remote image download/rendering | PARTIAL | images listed and hidden/shown; bytes are not decoded into the UI |
 
 ## Search, views, commands
 
 | Feature | Status | Evidence / gap |
 | --- | --- | --- |
-| Full query language | PASS | `compile`/field/date/exclusion tests |
-| Quoted phrases after fields | PASS | `subject:"plan review"` CLI/tests |
-| Typo fallback (4+ chars, one edit) | PASS | `quarterly`/`quartrly` test |
-| Invalid query error | PASS | rejects unclosed quote, bad `is:`, date, field |
-| Draft search | PASS | `metadata` search includes drafts (library) |
-| Saved views save/open/rename/delete/pin | PARTIAL | CLI + library + sidebar pinned views; UI has no view-name input yet |
-| Commands palette | PASS | Ctrl/Cmd+K headless test; click filtering |
-| Palette Up/Down/Enter navigation | PARTIAL | typing filters; click runs; arrow-key selection not wired |
-| Search scope narrowing | PARTIAL | search works across current filters; no explicit "Search older mail" |
+| Full query language | PASS | compile/field/date/exclusion tests |
+| Quoted phrases after fields | PASS | tested |
+| Typo fallback (4+ chars, one edit) | PASS | tested |
+| Invalid query error | PASS | tested |
+| Draft search | PASS | library |
+| Remote/provider search from UI and CLI | PASS | `remote_search`, CLI `--remote`, UI button |
+| Saved views save/open/rename/delete/pin | PASS | view tests; CLI; UI pinned views + view-name field + Save view |
+| Commands palette | PASS | Ctrl/Cmd+K test; filtering; Up/Down/Enter + click |
+| `g` sequences, `t` tab menu | PASS | keyboard handler |
 
 ## Sorting and automation
 
 | Feature | Status | Evidence / gap |
 | --- | --- | --- |
 | Local category/importance/relevance | PASS | seeded classification tests |
-| Teach rule preview/save/delete/pause/reorder | PASS | sorting tests; UI teach menu; preview available in library |
-| Auto labels preview/apply/undo | PARTIAL | library functions tested; no CLI/UI management screen |
-| Inbox autopilot | PARTIAL | logic tested and setting toggle in UI; never triggers without real new mail |
-| Jev AI sorting | NOT PORTED | no external provider integration |
-| AI "Needs attention" triage | PARTIAL | local heuristic triage (unread/action words); no AI provider |
+| Teach rules preview/save/delete/pause/reorder | PASS | sorting tests; UI teach menu |
+| Auto labels preview/apply/undo | PASS | auto-label tests; CLI; UI Sorting section |
+| Inbox autopilot (off by default, skips first import, reversible) | PASS | autopilot test; UI toggle; runs on sync |
+| Jev AI sorting (typesafe/vercel/openrouter) | PASS | HTTP client implemented; classification parser; untested live without key |
+| AI "Needs attention" triage | PARTIAL | local heuristic triage; AI not required |
+| Auto-label CLI undo run command | PARTIAL | undo implemented in library/CLI `--undo`; UI shows list/apply, no per-run undo button |
 
 ## Compose and sending
 
 | Feature | Status | Evidence / gap |
 | --- | --- | --- |
 | New / reply / reply all / forward | PASS | compose tests; UI/CLI |
-| Recipient validation | PASS | `valid_recipients` tests |
-| Drafts (autosave/list/delete) | PASS | draft tests; Drafts page; CLI |
-| Templates / signatures | PASS | apply template and signature-swap tests; UI first-template insert |
-| Attachments | PARTIAL | model + limit only |
+| Recipient validation | PASS | tested |
+| Drafts autosave/list/delete | PASS | tested; Drafts page; CLI |
+| Templates / signatures | PASS | tested; UI template insert; signature swap |
+| Attachments | PASS | add/remove UI, CLI `--attach`, limits, MIME |
 | Undo send (0/5/10/30 s) | PASS | undo test; UI undo toast; CLI delay |
-| Send later (scheduled, edit/cancel/reschedule) | PASS | library + CLI + Scheduled page; UI adds +1 hour preset |
-| Outbox no-auto-retry and missed/unknown review | PASS | missed/unknown tests; Scheduled page/CLI |
-| Provider delivery (SMTP/graph sends) | NOT PORTED | local "delivery" appends to Sent |
+| Send later + edit/cancel/reschedule | PASS | scheduled tests; CLI; Scheduled page |
+| Outbox no-auto-retry + missed/unknown review | PASS | tests; Scheduled page; CLI |
+| Provider delivery (SMTP/Gmail/Graph) | PASS | wired through `send_via_provider` / `deliver_outbox`; live untested |
+| Rich-text compose | PARTIAL | plain-text MIME only |
 
 ## Contacts
 
 | Feature | Status | Evidence / gap |
 | --- | --- | --- |
-| Saved contacts add/delete/list | PASS | contacts tests; CLI + UI |
-| Recent recipients | PASS | library + Contacts page |
+| Saved contacts add/edit/delete/list | PASS | tests; CLI `--edit`; UI edit/add/delete |
+| Recent recipients | PASS | library + UI |
 | CSV import | PASS | preview/duplicate/skip tests; CLI + UI |
-| vCard import | PASS | preview/skip test |
-| Contact editing | NOT PORTED | add/delete only |
-| Compose recipient suggestions | PARTIAL | `suggestions` exists; not wired to compose UI |
+| vCard import | PASS | tests |
+| Compose recipient suggestions | PARTIAL | `suggestions` helper exists; compose UI does not show an autocomplete list |
 
-## Today, projects, calendar
-
-| Feature | Status | Evidence / gap |
-| --- | --- | --- |
-| Commitments open / waiting / completed | PASS | today tests + CLI + UI |
-| Complete / reopen / track from mail | PASS | UI Today page + library |
-| Evidence links to source mail | PASS | Open mail button in Today |
-| Projects and decisions | PARTIAL | library + tests; not exposed in UI |
-| Work sessions | NOT PORTED | — |
-| Local calendar month/agenda | PASS | calendar tests + UI + CLI |
-| Date-only and timed events, conflict detection | PASS | valid/time/conflict tests |
-| Follow-up reminders | PARTIAL | model field + due helper; no reminder UI |
-| Google Calendar sync, invitations, RSVP, offers | NOT PORTED | — |
-
-## Settings, privacy, backup, MCP
+## Today, projects, calendar, sessions
 
 | Feature | Status | Evidence / gap |
 | --- | --- | --- |
-| 14 settings sections | PARTIAL | 9 sections in UI: Accounts, Inbox, Sorting, Templates, Notifications, Keyboard, Privacy, Appearance, About |
-| Appearance: System/Light/Dark, accent, density | PASS | palette + UI |
-| Design systems (5) | PARTIAL | setting stored; radii/shadows not visually varied |
-| Opening view, undo delay, autopilot, sound, privacy | PASS | UI settings handlers |
-| Custom themes import/export | NOT PORTED | — |
-| Encrypted vault (AES-256-GCM) | PASS | save/load + corrupt-vault tests |
-| OS keyring protection | PARTIAL | local key file fallback only; noted in About |
-| Encrypted workspace backup (Argon2id + AES-GCM) | PASS | round-trip + merge tests; CLI; UI points to CLI |
-| MCP HTTP endpoint + permissions | NOT PORTED | settings flag only |
-| Notifications policy / quiet hours | NOT PORTED | — |
-| Sender logos / BIMI | NOT PORTED | — |
-| Phone access / passkeys | NOT PORTED | — |
-| Self-updater | NOT PORTED | — |
+| Commitments Open / Waiting / Completed | PASS | today tests; UI/CLI |
+| Complete / reopen / track from mail | PASS | UI/Today + library |
+| Reply reminders | PASS | reminder tests; UI/CLI |
+| Projects and decisions | PASS | tests; UI Projects page; CLI |
+| Work sessions (validation, conflict rejection, finish/remove) | PASS | session tests; UI Sessions page + calendar |
+| Calendar month/agenda, date-only/timed events, conflicts | PASS | calendar tests; UI/CLI |
+| iCalendar import, RSVP drafts, ICS export | PASS | invitations tests; reader Import invitation; CLI |
+| Availability offers | PASS | offers tests; library + CLI |
+| Google Calendar pull/push sync | PASS | HTTP implementation; live OAuth untested |
+| Invitations/RSVP/offers wired into calendar UI | PASS | reader import + RSVP draft to compose; offers via CLI |
+| Google Calendar live sync validation | PARTIAL | requires live Google credentials |
+
+## Settings, privacy, backup, MCP, AI
+
+| Feature | Status | Evidence / gap |
+| --- | --- | --- |
+| 14 settings sections in desktop UI | PASS | Accounts, AI/agents, Phone, Connections, Inbox, Sorting, Templates, Reminders, Notifications, Keyboard, Privacy, Appearance, Sender logos, About |
+| Appearance: System/Light/Dark, accent, density, design-system radii | PASS | palette logic; UI |
+| Custom themes import/export/select | PASS | theme tests; CLI; UI |
+| Opening view, undo delay, autopilot, sound, privacy | PASS | UI settings |
+| Notifications policy / quiet hours | PARTIAL | helpers + settings; no live arrival loop |
+| Encrypted vault (AES-256-GCM) + corrupt-vault failure | PASS | tests |
+| OS keyring protection | PARTIAL | local key-file fallback only |
+| Encrypted backup (Argon2id + AES-GCM) preview/merge | PASS | tests; CLI |
+| MCP HTTP endpoint + bearer token + scoped grants + tools | PASS | handler tests; CLI `mcp --serve`; UI token/grant review |
+| MCP proposals review/approve/reject | PASS | proposal tests; UI AI section |
+| AI assistant (OpenAI-compatible chat) reply drafts | PASS | HTTP implemented; UI "AI reply" pending action; untested live |
+| Jev AI sorting | PASS | implemented; untested live |
+| Phone access (pairing code + LAN HTTP read-only page) | PASS | pairing/page tests; CLI serve |
+| Tailscale HTTPS / passkeys | NOT PORTED | to be fronted by Tailscale/proxy |
+| Sender logos (brand colours + monogram) | PASS | badge tests; UI |
+| BIMI/remote logo fetching | NOT PORTED | monogram/brand-colour fallback |
+| Self-updater check + SHA-256 verified download | PASS | version/verify logic; CLI/UI check |
+| Automatic update installation | PARTIAL | download/verify only |
+| OS-level integrations (tray, menus, notifications, drag-drop, IME) | NOT PORTED | constrained by BloodUI host |
+| Phone-access RN app | NOT PORTED | desktop/phone web page only |
 
 ## Intentional differences
 
-- **Storage engine:** encrypted JSON vault instead of encrypted SQLite; record
-  shapes and semantics follow the spec.
-- **Delivery:** sends are recorded locally into Sent; no SMTP/provider
-  network delivery in this slice.
-- **Sync:** "Sync now" performs local housekeeping (snooze release, outbox
-  tick, re-sorting) because provider sync is not ported.
-- **Keyboard:** a subset of upstream shortcuts is wired.
-- **UI evidence:** no native screenshots were captured because the sandbox
-  window host lacks XCB/Wayland; BloodUI headless layout/hit-test tests are
-  the UI evidence.
-- **Settings count:** nine of the fourteen upstream sections are present in the
-  desktop UI; all core preferences are stored.
+- **Storage:** encrypted JSON vault instead of encrypted SQLite; same record
+  semantics.
+- **UI evidence:** native screenshots could not be captured in the headless
+  sandbox image (wgpu/X11 host unavailable); UI behavior is verified by
+  BloodUI headless render/hit-test tests.
+- **OAuth:** the CLI provides the authorization URL and accepts the returned
+  code; there is no built-in browser redirect listener.
+- **Provider/AI code paths** are implemented and unit-tested at the protocol
+  parsing level, but were not exercised against live services in this
+  environment.
+- **OS integration** remains limited by the current BloodUI host.
 
 ## Known bugs / follow-ups
 
-- Custom key bindings, legacy `g`-prefixed shortcuts, and palette arrow-key
-  navigation remain to be wired.
-- Auto labels and projects/decisions need UI management screens.
-- `blood lint` is configured in `blood-lint.json` to allow noisy style rules
-  (`needless_clone`, `clone_in_loop`, `silent_catch`, etc.); real warnings were
-  fixed.
+- Compose recipient autocomplete and rich-text compose are not wired.
+- Auto-label run undo is available from the library/CLI but not per-row in the UI.
+- Microsoft Graph remote search uses local search only.

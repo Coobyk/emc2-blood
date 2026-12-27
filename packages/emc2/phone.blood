@@ -1,0 +1,73 @@
+namespace emc2
+
+pub fn new_pairing_code(mut ws: Workspace) -> str {
+    let code = ws.new_id("pair")
+    ws.settings.phonePairCode = code.clone()
+    code
+}
+
+pub fn phone_pair_code(ws: Workspace) -> str {
+    if ws.settings.phonePairCode.is_empty() { return "".clone() }
+    ws.settings.phonePairCode.clone()
+}
+
+pub fn phone_allowed(req: LocalRequest, ws: Workspace) -> bool {
+    let code = phone_pair_code(ws.clone())
+    if code.is_empty() { return false }
+    if query_param(req.query.clone(), "code".clone()) is .Some(q) && q == code { return true }
+    if req.header("x-emc2-pair".clone()) is .Some(h) && h == code { return true }
+    false
+}
+
+pub fn phone_escape(s: str) -> str {
+    s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+}
+
+pub fn phone_page(ws: Workspace, code: str) -> str {
+    let unread = ws.inbox_unread_count()
+    let list = ""
+    let count: u64 = 0u64
+    for m in ws.messages {
+        if m.mailbox != "inbox" || m.handled { continue }
+        list.push("<li><strong>${phone_escape(m.fromName.clone())}</strong> - ${phone_escape(m.subject.clone())}<br><small>${phone_escape(truncate_text(m.snippet.clone(), 140u64))}</small></li>")
+        count += 1u64
+        if count >= 20u64 { break }
+    }
+    let commitments = ""
+    for c in ws.commitments {
+        if c.state != "completed" { commitments.push("<li>${phone_escape(c.title.clone())} (${phone_escape(c.state.clone())})</li>") }
+    }
+    "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Emc2 phone access</title></head><body><h1>Emc2</h1><p>${unread} unread in Inbox</p><form method=\"get\"><input type=\"hidden\" name=\"code\" value=\"${code}\"><h2>Mail</h2><ul>${list}</ul><h2>Today</h2><ul>${commitments}</ul></form></body></html>"
+}
+
+pub fn phone_status_json(ws: Workspace) -> str {
+    "{\"unread\":${ws.inbox_unread_count()},\"accounts\":${ws.accounts.len()},\"messages\":${ws.messages.len()},\"today\":${ws.commitments.len()}}"
+}
+
+pub fn phone_handle(ws: Workspace, req: LocalRequest) -> LocalResponse {
+    if req.method != "GET" { return LocalResponse.text(405u16, "Method not allowed") }
+    if !phone_allowed(req.clone(), ws.clone()) {
+        return LocalResponse.html(401u16, "<!doctype html><html><body><h1>Emc2 phone access</h1><p>Pairing code required. Open this page with <code>?code=YOUR_CODE</code>.</p></body></html>")
+    }
+    if req.path == "/api/status" { return LocalResponse.json(200u16, phone_status_json(ws.clone())) }
+    let code = query_param(req.query.clone(), "code".clone()) ?? ""
+    LocalResponse.html(200u16, phone_page(ws, code))
+}
+
+pub fn serve_phone(profile: Profile, port: u16, max_requests: u64) -> u64 needs { std.sys.Host } fails { std.sys.IoError } {
+    let listener = open_listener(port, true)?
+    let count: u64 = 0u64
+    while count < max_requests {
+        let fd = std.sys.Net.accept(listener) catch { _ => break }
+        let req = read_request(fd) catch { _ => .None }
+        if req is .Some(request) {
+            let ws = profile.load_or_seed() catch { _ => Workspace {} }
+            let resp = phone_handle(ws, request)
+            let _ = try { write_response(fd, resp)? } catch { _ => () }
+        }
+        let _ = std.sys.Net.close(fd) catch { _ => () }
+        count += 1u64
+    }
+    let _ = std.sys.Net.close(listener) catch { _ => () }
+    count
+}

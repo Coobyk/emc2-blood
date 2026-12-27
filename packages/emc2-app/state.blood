@@ -45,6 +45,34 @@ pub struct UiState {
     pub privacy_reveal: bool = false
     pub last_clicked: str = ""
     pub last_click_ms: i64 = 0i64
+    pub show_images: bool = false
+    pub contact_edit_id: str = ""
+    pub acc_address: str = ""
+    pub acc_name: str = ""
+    pub acc_provider: str = "imap"
+    pub acc_host: str = ""
+    pub acc_user: str = ""
+    pub acc_password: str = ""
+    pub session_title: str = ""
+    pub session_date: str = ""
+    pub session_start: str = "09:00"
+    pub session_end: str = "10:00"
+    pub auto_name: str = ""
+    pub auto_query: str = ""
+    pub auto_label: str = ""
+    pub auto_tab: str = ""
+    pub project_name: str = ""
+    pub project_decision: str = ""
+    pub theme_path: str = ""
+    pub settings_key: str = ""
+    pub settings_buf: str = ""
+    pub g_prefix: bool = false
+    pub ai_reply_pending: str = ""
+    pub invite_message: str = ""
+    pub more_toasts: Vec<str> = []
+    pub attach_path: str = ""
+    pub update_status: str = ""
+    pub active_project: str = ""
 }
 
 pub struct UiBinding { pub state: bloodui.Entity<UiState> }
@@ -105,6 +133,25 @@ pub fn select_message(mut state: UiState, id: str) {
     }
 }
 
+pub fn notify_allowed(ws: emc2.Workspace, nowMs: i64) -> bool {
+    if !ws.settings.notifyEnabled { return false }
+    if ws.settings.quietStart.is_empty() || ws.settings.quietEnd.is_empty() { return true }
+    let hhmm = emc2.time_of_ms(nowMs)[0u64..5u64].clone()
+    let start = ws.settings.quietStart.clone()
+    let end = ws.settings.quietEnd.clone()
+    if start <= end { !(hhmm >= start && hhmm < end) } else { !(hhmm >= start || hhmm < end) }
+}
+
+pub fn push_toast(mut state: UiState, message: str) {
+    if state.toast.is_empty() {
+        state.toast = message.clone()
+    } else if state.more_toasts.len() < 2u64 {
+        state.more_toasts.push(message.clone())
+    } else {
+        state.more_toasts[1] = message.clone()
+    }
+}
+
 pub fn remember_undo(mut state: UiState, before: emc2.Message, label: str) {
     state.undo_message = Option.Some(before.clone())
     state.undo_label = label.clone()
@@ -142,6 +189,44 @@ pub fn visible_drafts(state: UiState) -> Vec<emc2.Draft> {
     out
 }
 
+pub fn field_value(state: UiState, key: str) -> str {
+    match key {
+        "accAddress" => state.acc_address.clone(),
+        "accName" => state.acc_name.clone(),
+        "accProvider" => state.acc_provider.clone(),
+        "accHost" => state.acc_host.clone(),
+        "accUser" => state.acc_user.clone(),
+        "accPassword" => state.acc_password.clone(),
+        "sessionTitle" => state.session_title.clone(),
+        "sessionDate" => state.session_date.clone(),
+        "sessionStart" => state.session_start.clone(),
+        "sessionEnd" => state.session_end.clone(),
+        "autoName" => state.auto_name.clone(),
+        "autoQuery" => state.auto_query.clone(),
+        "autoLabel" => state.auto_label.clone(),
+        "autoTab" => state.auto_tab.clone(),
+        "projectName" => state.project_name.clone(),
+        "projectDecision" => state.project_decision.clone(),
+        "themePath" => state.theme_path.clone(),
+        "attachPath" => state.attach_path.clone(),
+        "setting:googleClientId" => state.ws.settings.googleClientId.clone(),
+        "setting:googleClientSecret" => state.ws.settings.googleClientSecret.clone(),
+        "setting:microsoftClientId" => state.ws.settings.microsoftClientId.clone(),
+        "setting:microsoftClientSecret" => state.ws.settings.microsoftClientSecret.clone(),
+        "setting:jevProvider" => state.ws.settings.jevProvider.clone(),
+        "setting:jevKey" => state.ws.settings.jevKey.clone(),
+        "setting:jevEndpoint" => state.ws.settings.jevEndpoint.clone(),
+        "setting:jevModel" => state.ws.settings.jevModel.clone(),
+        "setting:aiProvider" => state.ws.settings.aiProvider.clone(),
+        "setting:aiKey" => state.ws.settings.aiKey.clone(),
+        "setting:aiEndpoint" => state.ws.settings.aiEndpoint.clone(),
+        "setting:aiModel" => state.ws.settings.aiModel.clone(),
+        "setting:phonePort" => "${state.ws.settings.phonePort}",
+        "setting:reminderDays" => "${state.ws.settings.replyReminderDays}",
+        _ => ""
+    }
+}
+
 pub fn start_edit(mut state: UiState, field: str) {
     state.editing = field.clone()
     state.field_buf = match field {
@@ -160,6 +245,39 @@ pub fn start_edit(mut state: UiState, field: str) {
         "eventEnd" => state.event_end.clone()
         "importPath" => state.import_path.clone()
         "viewName" => state.view_name.clone()
+        "accAddress" => state.acc_address.clone()
+        "accName" => state.acc_name.clone()
+        "accProvider" => state.acc_provider.clone()
+        "accHost" => state.acc_host.clone()
+        "accUser" => state.acc_user.clone()
+        "accPassword" => state.acc_password.clone()
+        "sessionTitle" => state.session_title.clone()
+        "sessionDate" => state.session_date.clone()
+        "sessionStart" => state.session_start.clone()
+        "sessionEnd" => state.session_end.clone()
+        "autoName" => state.auto_name.clone()
+        "autoQuery" => state.auto_query.clone()
+        "autoLabel" => state.auto_label.clone()
+        "autoTab" => state.auto_tab.clone()
+        "projectName" => state.project_name.clone()
+        "projectDecision" => state.project_decision.clone()
+        "themePath" => state.theme_path.clone()
+        "attachPath" => state.attach_path.clone()
+        "snoozeMin" => ""
+        "setting:googleClientId" => state.ws.settings.googleClientId.clone()
+        "setting:googleClientSecret" => state.ws.settings.googleClientSecret.clone()
+        "setting:microsoftClientId" => state.ws.settings.microsoftClientId.clone()
+        "setting:microsoftClientSecret" => state.ws.settings.microsoftClientSecret.clone()
+        "setting:jevProvider" => state.ws.settings.jevProvider.clone()
+        "setting:jevKey" => state.ws.settings.jevKey.clone()
+        "setting:jevEndpoint" => state.ws.settings.jevEndpoint.clone()
+        "setting:jevModel" => state.ws.settings.jevModel.clone()
+        "setting:aiProvider" => state.ws.settings.aiProvider.clone()
+        "setting:aiKey" => state.ws.settings.aiKey.clone()
+        "setting:aiEndpoint" => state.ws.settings.aiEndpoint.clone()
+        "setting:aiModel" => state.ws.settings.aiModel.clone()
+        "setting:phonePort" => "${state.ws.settings.phonePort}"
+        "setting:reminderDays" => "${state.ws.settings.replyReminderDays}"
         _ => ""
     }
 }
@@ -183,6 +301,45 @@ pub fn commit_edit(mut state: UiState) {
         "eventEnd" => state.event_end = value
         "importPath" => state.import_path = value
         "viewName" => state.view_name = value
+        "accAddress" => state.acc_address = value
+        "accName" => state.acc_name = value
+        "accProvider" => state.acc_provider = value
+        "accHost" => state.acc_host = value
+        "accUser" => state.acc_user = value
+        "accPassword" => state.acc_password = value
+        "sessionTitle" => state.session_title = value
+        "sessionDate" => state.session_date = value
+        "sessionStart" => state.session_start = value
+        "sessionEnd" => state.session_end = value
+        "autoName" => state.auto_name = value
+        "autoQuery" => state.auto_query = value
+        "autoLabel" => state.auto_label = value
+        "autoTab" => state.auto_tab = value
+        "projectName" => state.project_name = value
+        "projectDecision" => state.project_decision = value
+        "themePath" => state.theme_path = value
+        "attachPath" => state.attach_path = value
+        "setting:googleClientId" => state.ws.settings.googleClientId = value
+        "setting:googleClientSecret" => state.ws.settings.googleClientSecret = value
+        "setting:microsoftClientId" => state.ws.settings.microsoftClientId = value
+        "setting:microsoftClientSecret" => state.ws.settings.microsoftClientSecret = value
+        "setting:jevProvider" => state.ws.settings.jevProvider = value
+        "setting:jevKey" => state.ws.settings.jevKey = value
+        "setting:jevEndpoint" => state.ws.settings.jevEndpoint = value
+        "setting:jevModel" => state.ws.settings.jevModel = value
+        "setting:aiProvider" => state.ws.settings.aiProvider = value
+        "setting:aiKey" => state.ws.settings.aiKey = value
+        "setting:aiEndpoint" => state.ws.settings.aiEndpoint = value
+        "setting:aiModel" => state.ws.settings.aiModel = value
+        "setting:phonePort" => state.ws.settings.phonePort = emc2.parse_u64_or(value.clone(), 32146u64).to_u16()
+        "setting:reminderDays" => state.ws.settings.replyReminderDays = emc2.parse_u64_or(value.clone(), 3u64)
+        "snoozeMin" => {
+            let minutes = emc2.parse_u64_or(value.clone(), 60u64)
+            if !state.selected.is_empty() {
+                let m = state.ws.find_message(state.selected.clone())
+                if m is .Some(before) { remember_undo(mut state, before.clone(), "Snoozed"); let _ = emc2.snooze(mut state.ws, state.selected.clone(), state.nowMs + minutes.to_i64() * 60000i64) }
+            }
+        }
         _ => ()
     }
     state.editing = ""
@@ -370,12 +527,22 @@ pub fn handle_click(mut state: UiState, id: str) {
                 else if rest == "design:brutalist" { state.ws.settings.designSystem = "brutalist"; state.dirtySave = true }
                 else if rest == "design:soft" { state.ws.settings.designSystem = "soft"; state.dirtySave = true }
                 else if rest == "mcp" { state.ws.settings.mcpEnabled = !state.ws.settings.mcpEnabled; state.dirtySave = true }
+                else if rest == "reminder-toggle" { state.ws.settings.replyReminderEnabled = !state.ws.settings.replyReminderEnabled; state.dirtySave = true }
+                else if rest == "logos" { state.ws.settings.senderLogos = !state.ws.settings.senderLogos; state.dirtySave = true }
                 else { state.page = "settings"; state.settings_section = rest.clone() }
             }
             "contact" => {
                 if rest.starts_with("delete:") {
                     let cid = rest[7u64..rest.len()].clone()
                     if emc2.delete_contact(mut state.ws, cid) { state.toast = "Contact deleted"; state.toast_error = false; state.dirtySave = true }
+                } else if rest.starts_with("edit:") {
+                    let cid = rest[5u64..rest.len()].clone()
+                    if state.ws.find_contact(cid.clone()) is .Some(c) {
+                        state.contact_edit_id = cid
+                        state.contact_name = c.name.clone()
+                        state.contact_email = c.email.clone()
+                        state.toast = "Editing contact; press Add contact to save"; state.toast_error = false
+                    }
                 }
             }
             "today" => {
@@ -536,6 +703,17 @@ pub fn handle_click(mut state: UiState, id: str) {
                     }
                 } else if rest == "unsub" {
                     confirm_unsubscribe(mut state)
+                } else if rest.starts_with("remove-att:") {
+                    let idx = emc2.parse_u64_or(rest[11u64..rest.len()].clone(), 999u64)
+                    if idx < state.compose.attachments.len() {
+                        let kept: Vec<emc2.Attachment> = []
+                        for i in 0..state.compose.attachments.len() {
+                            if i != idx { kept.push(state.compose.attachments[i].clone()) }
+                        }
+                        state.compose.attachments = kept
+                    }
+                } else if rest == "attach" {
+                    state.pending = "attach-file"
                 }
             }
             "unsub" => {
@@ -577,6 +755,15 @@ pub fn handle_click(mut state: UiState, id: str) {
                 else if rest == "tab" { state.tab_menu = true }
                 else if rest == "unsubscribe" { open_unsubscribe(mut state) }
                 else if rest == "close" { state.reader_open = false }
+                else if rest == "show-images" { state.show_images = !state.show_images }
+                else if rest == "reminder" {
+                    if state.ws.find_message(state.selected.clone()) is .Some(m) {
+                        let r = emc2.create_reminder_for_reply(mut state.ws, m.id.clone(), m.accountId.clone(), state.nowMs)
+                        state.toast = "Reminder set for ${r.dueDate}"; state.toast_error = false; state.dirtySave = true
+                    }
+                }
+                else if rest == "ai" { state.pending = "ai-reply" }
+                else if rest == "remote-search" { state.pending = "remote-search" }
                 else if rest == "track" {
                     if state.ws.find_message(state.selected.clone()) is .Some(m) {
                         let c = emc2.add_commitment(mut state.ws, m.subject.clone(), m.accountId.clone(), m.id.clone(), "Tracked from reader", state.nowMs)
@@ -619,10 +806,11 @@ pub fn handle_click(mut state: UiState, id: str) {
                         state.toast = "Enter a valid contact email"; state.toast_error = true
                     } else {
                         let account = if state.account.is_empty() { state.ws.accounts[0].id.clone() } else { state.account.clone() }
-                        let c = emc2.Contact { accountId: account, name: state.contact_name.clone(), email: state.contact_email.clone() }
+                        let edit_id = state.contact_edit_id.clone()
+                        let c = emc2.Contact { id: edit_id.clone(), accountId: account, name: state.contact_name.clone(), email: state.contact_email.clone() }
                         let saved = emc2.add_contact(mut state.ws, mut c, state.nowMs)
                         state.toast = "Saved ${saved.email}"; state.toast_error = false
-                        state.contact_name = ""; state.contact_email = ""
+                        state.contact_name = ""; state.contact_email = ""; state.contact_edit_id = ""
                         state.dirtySave = true
                     }
                 } else if rest == "import-preview" {
@@ -634,6 +822,189 @@ pub fn handle_click(mut state: UiState, id: str) {
             }
             "toast" => state.toast = "",
             "modal" => { state.reader_open = false },
+            "accounts" => {
+                if rest == "add" || rest == "apply" {
+                    if state.acc_address.trim().is_empty() {
+                        if !state.account.is_empty() && !state.acc_name.trim().is_empty() {
+                            let _ = emc2.rename_account(mut state.ws, state.account.clone(), state.acc_name.clone())
+                            state.toast = "Account renamed"; state.toast_error = false; state.dirtySave = true
+                        }
+                    } else if !emc2.valid_email(state.acc_address.clone()) {
+                        state.toast = "Enter a valid account email"; state.toast_error = true
+                    } else {
+                        let new_acc = emc2.Account {
+                            address: state.acc_address.trim().clone(), name: state.acc_name.trim().clone(),
+                            provider: state.acc_provider.clone(), incomingHost: state.acc_host.clone(),
+                            username: state.acc_user.clone(), password: state.acc_password.clone(),
+                        }
+                        let saved = emc2.add_account(mut state.ws, mut new_acc, state.nowMs)
+                        state.toast = "Account ${saved.name} added"; state.toast_error = false
+                        state.acc_address = ""; state.acc_password = ""; state.dirtySave = true
+                    }
+                } else if rest == "sync" {
+                    state.pending = "sync-provider"
+                } else if rest.starts_with("remove:") {
+                    let id = rest[7u64..rest.len()].clone()
+                    if emc2.remove_account(mut state.ws, id) { state.toast = "Account removed"; state.toast_error = false; state.dirtySave = true }
+                } else if rest.starts_with("unify:") {
+                    let id = rest[6u64..rest.len()].clone()
+                    let current = match state.ws.find_account(id.clone()) { .Some(a) => a.unified, .None => true }
+                    let _ = emc2.set_account_unified(mut state.ws, id, !current)
+                    state.dirtySave = true
+                }
+            }
+            "session" => {
+                if rest == "add" {
+                    let s = emc2.WorkSession { title: state.session_title.clone(), date: state.session_date.clone(), startMin: emc2.parse_hhmm_text(state.session_start.clone()), endMin: emc2.parse_hhmm_text(state.session_end.clone()), accountId: if state.ws.accounts.len() > 0u64 { state.ws.accounts[0].id.clone() } else { "" }, taskId: state.active_project.clone() }
+                    let result = emc2.add_work_session(mut state.ws, mut s, state.nowMs) catch { _ => emc2.WorkSession {} }
+                    if result.id.is_empty() { state.toast = "Session rejected: check title/time/conflicts"; state.toast_error = true }
+                    else { state.toast = "Work session saved"; state.toast_error = false; state.dirtySave = true; state.session_title = "" }
+                } else if rest.starts_with("finish:") {
+                    let id = rest[7u64..rest.len()].clone()
+                    if emc2.finish_session(mut state.ws, id, state.nowMs) { state.toast = "Session finished"; state.toast_error = false; state.dirtySave = true }
+                } else if rest.starts_with("remove:") {
+                    let id = rest[7u64..rest.len()].clone()
+                    if emc2.remove_session(mut state.ws, id, state.nowMs) { state.toast = "Session removed"; state.toast_error = false; state.dirtySave = true }
+                }
+            }
+            "reminder" => {
+                if rest == "add" {
+                    if !state.selected.is_empty() {
+                        if state.ws.find_message(state.selected.clone()) is .Some(m) {
+                            let r = emc2.create_reminder_for_reply(mut state.ws, m.id.clone(), m.accountId.clone(), state.nowMs)
+                            state.toast = "Reminder set for ${r.dueDate}"; state.toast_error = false; state.dirtySave = true
+                        }
+                    }
+                } else if rest.starts_with("done:") {
+                    let id = rest[5u64..rest.len()].clone()
+                    if emc2.complete_reminder(mut state.ws, id) { state.dirtySave = true; state.toast = "Reminder done"; state.toast_error = false }
+                } else if rest.starts_with("reopen:") {
+                    let id = rest[7u64..rest.len()].clone()
+                    if emc2.reopen_reminder(mut state.ws, id) { state.dirtySave = true }
+                } else if rest.starts_with("delete:") {
+                    let id = rest[7u64..rest.len()].clone()
+                    if emc2.delete_reminder(mut state.ws, id) { state.dirtySave = true }
+                }
+            }
+            "project" => {
+                if rest == "add" {
+                    if !state.project_name.trim().is_empty() {
+                        let ids: Vec<str> = if state.selected.is_empty() { [] } else { [state.selected.clone()] }
+                        let project = emc2.add_project(mut state.ws, state.project_name.clone(), ids, [])
+                        state.active_project = project.id.clone()
+                        state.project_name = ""
+                        state.toast = "Project saved"; state.toast_error = false; state.dirtySave = true
+                    }
+                } else if rest == "decision" {
+                    if !state.active_project.is_empty() && !state.project_decision.trim().is_empty() {
+                        let ids: Vec<str> = if state.selected.is_empty() { [] } else { [state.selected.clone()] }
+                        let _ = emc2.add_decision(mut state.ws, state.active_project.clone(), state.project_decision.clone(), ids, state.nowMs)
+                        state.project_decision = ""
+                        state.toast = "Decision recorded"; state.toast_error = false; state.dirtySave = true
+                    }
+                } else if rest == "link" {
+                    if !state.active_project.is_empty() && !state.selected.is_empty() {
+                        if emc2.link_project_message(mut state.ws, state.active_project.clone(), state.selected.clone()) { state.toast = "Message linked"; state.toast_error = false; state.dirtySave = true }
+                    }
+                } else if rest.starts_with("open:") {
+                    state.active_project = rest[5u64..rest.len()].clone()
+                }
+            }
+            "theme" => {
+                if rest == "reset" {
+                    let _ = emc2.select_theme(mut state.ws, "".clone())
+                    state.dirtySave = true
+                } else if rest == "import" {
+                    if state.theme_path.is_empty() { state.toast = "Enter a theme JSON path"; state.toast_error = true } else { state.pending = "theme-import" }
+                } else if rest.starts_with("select:") {
+                    let id = rest[7u64..rest.len()].clone()
+                    if emc2.select_theme(mut state.ws, id) { state.toast = "Theme applied"; state.toast_error = false; state.dirtySave = true }
+                } else if rest.starts_with("delete:") {
+                    let id = rest[7u64..rest.len()].clone()
+                    if emc2.delete_custom_theme(mut state.ws, id) { state.dirtySave = true; state.toast = "Theme deleted"; state.toast_error = false }
+                }
+            }
+            "autolabel" => {
+                if rest == "add" {
+                    if state.auto_query.trim().is_empty() { state.toast = "Enter a filter query"; state.toast_error = true }
+                    else {
+                        let account = if state.ws.accounts.len() > 0u64 { state.ws.accounts[0].id.clone() } else { "" }
+                        let new_label = emc2.AutoLabel { accountId: account, name: if state.auto_name.is_empty() { "Auto label".clone() } else { state.auto_name.clone() }, query: state.auto_query.clone(), label: state.auto_label.clone(), tab: state.auto_tab.clone(), enabled: true }
+                        let saved = emc2.save_auto_label(mut state.ws, mut new_label, true)
+                        state.toast = "Auto label ${saved.name} applied"; state.toast_error = false
+                        state.auto_name = ""; state.auto_query = ""; state.auto_label = ""; state.auto_tab = ""; state.dirtySave = true
+                    }
+                } else if rest == "preview" {
+                    let account = if state.ws.accounts.len() > 0u64 { state.ws.accounts[0].id.clone() } else { "" }
+                    let count = emc2.preview_auto_label(state.ws.clone(), account, state.auto_query.clone(), 10u64).len()
+                    state.toast = "${count} recent message(s) match this filter"; state.toast_error = false
+                } else if rest.starts_with("delete:") {
+                    let id = rest[7u64..rest.len()].clone()
+                    if emc2.delete_auto_label(mut state.ws, id) { state.dirtySave = true; state.toast = "Auto label removed"; state.toast_error = false }
+                }
+            }
+            "ai" => {
+                if rest == "sort" { state.pending = "ai-sort" }
+                else if rest == "reply" { if !state.selected.is_empty() { state.pending = "ai-reply" } else { state.toast = "Select a message first"; state.toast_error = true } }
+            }
+            "mcp" => {
+                if rest == "toggle" { state.ws.settings.mcpEnabled = !state.ws.settings.mcpEnabled; state.dirtySave = true }
+                else if rest == "token" { let t = emc2.mcp_ensure_token(mut state.ws); state.toast = "MCP token: ${t}"; state.toast_error = false; state.dirtySave = true }
+                else if rest == "serve" { state.toast = "Run: emc2 mcp --serve"; state.toast_error = false }
+                else if rest.starts_with("approve:") {
+                    let id = rest[8u64..rest.len()].clone()
+                    let approved: Option<emc2.Proposal> = .None
+                    for i in 0..state.ws.proposals.len() {
+                        if state.ws.proposals[i].id == id { state.ws.proposals[i].status = "approved"; approved = Option.Some(state.ws.proposals[i].clone()) }
+                    }
+                    if approved is .Some(p) {
+                        let draft = emc2.Draft { accountId: p.accountId.clone(), to: p.to.clone(), subject: p.subject.clone(), body: p.body.clone(), inReplyTo: p.messageId.clone(), updatedAt: state.nowMs }
+                        let _ = emc2.save_draft(mut state.ws, mut draft, state.nowMs)
+                        state.toast = "Proposal approved as a local draft"; state.toast_error = false; state.dirtySave = true
+                    }
+                } else if rest.starts_with("reject:") {
+                    let id = rest[7u64..rest.len()].clone()
+                    for i in 0..state.ws.proposals.len() { if state.ws.proposals[i].id == id { state.ws.proposals[i].status = "rejected" } }
+                    state.dirtySave = true
+                }
+            }
+            "phone" => {
+                if rest == "pair" {
+                    let code = emc2.new_pairing_code(mut state.ws)
+                    state.ws.settings.phoneAccessEnabled = true
+                    state.toast = "Pair code: ${code} (run emc2 phone --serve)"; state.toast_error = false; state.dirtySave = true
+                } else if rest == "toggle" { state.ws.settings.phoneAccessEnabled = !state.ws.settings.phoneAccessEnabled; state.dirtySave = true }
+                else if rest == "serve" { state.toast = "Run: emc2 phone --serve"; state.toast_error = false }
+            }
+            "update" => {
+                if rest == "check" { state.pending = "update-check" }
+                else if rest == "download" { state.pending = "update-download" }
+            }
+            "invite" => {
+                if rest.starts_with("import:") {
+                    let mid = rest[7u64..rest.len()].clone()
+                    if state.ws.find_message(mid.clone()) is .Some(m) {
+                        let account = if m.accountId.is_empty() { if state.ws.accounts.len() > 0u64 { state.ws.accounts[0].id.clone() } else { "" } } else { m.accountId.clone() }
+                        if emc2.import_invitation(mut state.ws, m.clone(), account, state.nowMs) is .Some(ev) {
+                            state.toast = "Invitation added to calendar"; state.toast_error = false; state.dirtySave = true
+                            let _ = ev
+                        } else { state.toast = "No invitation found in message"; state.toast_error = true }
+                    }
+                } else if rest.starts_with("rsvp:") {
+                    let parts = rest.split(":")
+                    if parts.len() >= 2u64 {
+                        let eid = parts[1].clone()
+                        let response = if parts.len() >= 3u64 { parts[2].clone() } else { "accept".clone() }
+                        if state.ws.find_event(eid.clone()) is .Some(ev) {
+                            let account = if ev.accountId.is_empty() { if state.ws.accounts.len() > 0u64 { state.ws.accounts[0].id.clone() } else { "" } } else { ev.accountId.clone() }
+                            state.compose = emc2.rsvp_draft(state.ws.clone(), ev, account, response, state.nowMs)
+                            state.compose.id = ""
+                            state.page = "compose"
+                            state.reader_open = false
+                        }
+                    }
+                }
+            }
             _ => ()
         }
         return
@@ -693,6 +1064,30 @@ pub fn ui_key(mut app: bloodui.App, event: bloodui.KeyDownEvent, _: Option<blood
             if key == "q" { state.pending = "quit"; let _ = try { cx.notify()? } catch { _ => () }; return true }
         }
         if !state.editing.is_empty() {
+            if state.page == "commands" && state.editing == "commands" {
+                if key == "up" {
+                    if state.command_index > 0u64 { state.command_index -= 1u64 }
+                    let _ = try { cx.notify()? } catch { _ => () }
+                    return true
+                }
+                if key == "down" {
+                    let total = command_list(state.clone()).len()
+                    if state.command_index + 1u64 < total { state.command_index += 1u64 }
+                    let _ = try { cx.notify()? } catch { _ => () }
+                    return true
+                }
+                if key == "enter" || key == "return" {
+                    let list = command_list(state.clone())
+                    if state.command_index < list.len() {
+                        run_command(mut state, list[state.command_index].id.clone())
+                    }
+                    state.editing = ""
+                    state.commands_query = ""
+                    state.page = "inbox"
+                    let _ = try { cx.notify()? } catch { _ => () }
+                    return true
+                }
+            }
             if key == "escape" {
                 state.editing = ""
                 state.field_buf = ""
@@ -714,11 +1109,39 @@ pub fn ui_key(mut app: bloodui.App, event: bloodui.KeyDownEvent, _: Option<blood
                 }
             }
             if state.editing == "search" { state.search = state.field_buf.clone() }
-            if state.editing == "commands" { state.commands_query = state.field_buf.clone() }
+            if state.editing == "commands" { state.commands_query = state.field_buf.clone(); state.command_index = 0u64 }
             let _ = try { cx.notify()? } catch { _ => () }
             return true
         }
 
+        if state.g_prefix {
+            state.g_prefix = false
+            match key.clone() {
+                "t" => state.page = "today"
+                "a" => state.page = "attention"
+                "i" => { state.page = "inbox"; state.tab = "primary" }
+                "s" => state.page = "sent"
+                "d" => state.page = "drafts"
+                "c" => state.page = "scheduled"
+                "h" => state.page = "handled"
+                "n" => state.page = "contacts"
+                "l" => state.page = "calendar"
+                "," => state.page = "settings"
+                _ => ()
+            }
+            let _ = try { cx.notify()? } catch { _ => () }
+            return true
+        }
+        if key == "g" { state.g_prefix = true; let _ = try { cx.notify()? } catch { _ => () }; return true }
+        if key.len() == 1u64 && key.byte(0) >= 49u8 && key.byte(0) <= 57u8 {
+            let idx = (key.byte(0) - 49u8).to_u64()
+            if idx < state.ws.accounts.len() {
+                state.account = state.ws.accounts[idx].id.clone()
+                let _ = try { cx.notify()? } catch { _ => () }
+                return true
+            }
+        }
+        if key == "t" { state.tab_menu = true; let _ = try { cx.notify()? } catch { _ => () }; return true }
         match key.clone() {
             "c" => { open_compose(mut state); let _ = try { cx.notify()? } catch { _ => () }; return true }
             "/" => { start_edit(mut state, "search"); let _ = try { cx.notify()? } catch { _ => () }; return true }

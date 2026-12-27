@@ -1,0 +1,60 @@
+namespace emc2
+
+pub struct SenderBadge {
+    pub initials: str = "?"
+    pub color: u32 = 0x529CCA
+    pub domain: str = ""
+}
+
+pub fn email_domain(email: str) -> str {
+    let at = try { email.find("@")? } catch { _ => return "" }
+    ascii_lower(email[at + 1u64..email.len()].trim().clone())
+}
+
+pub fn brand_color_for(domain: str) -> u32 {
+    match domain {
+        "github.com" => 0x24292F
+        "google.com" | "gmail.com" => 0xEA4335
+        "microsoft.com" | "outlook.com" => 0x0078D4
+        "apple.com" | "icloud.com" => 0x1D1D1F
+        "amazon.com" => 0xFF9900
+        "stripe.com" => 0x635BFF
+        "slack.com" => 0x4A154B
+        "notion.so" => 0x111111
+        "openai.com" => 0x10A37F
+        "anthropic.com" => 0xD97757
+        "vercel.com" => 0x111111
+        "figma.com" => 0xF24E1E
+        "linear.app" => 0x5E6AD2
+        "netflix.com" => 0xE50914
+        "spotify.com" => 0x1DB954
+        "paypal.com" => 0x003087
+        "linkedin.com" => 0x0A66C2
+        "x.com" | "twitter.com" => 0x1D9BF0
+        "facebook.com" => 0x1877F2
+        "instagram.com" => 0xE4405F
+        _ => hash_color(domain)
+    }
+}
+
+pub fn hash_color(text: str) -> u32 {
+    let sum = std.crypto.sha256(std.bytes.of_str(text.clone()).view_of())
+    let r: u32 = 64u32 + (sum[0].to_u32() / 2u32)
+    let g: u32 = 64u32 + (sum[1].to_u32() / 2u32)
+    let b: u32 = 64u32 + (sum[2].to_u32() / 2u32)
+    (r << 16u32) | (g << 8u32) | b
+}
+
+pub fn sender_badge(ws: Workspace, m: Message) -> SenderBadge {
+    let domain = email_domain(m.fromEmail.clone())
+    let name = if m.fromName.is_empty() { m.fromEmail.clone() } else { m.fromName.clone() }
+    let initials = contact_initials(name)
+    SenderBadge { initials, color: brand_color_for(domain.clone()), domain }
+}
+
+pub fn sender_logo_hint(ws: Workspace, m: Message) -> str {
+    let domain = email_domain(m.fromEmail.clone())
+    if domain.is_empty() { return "".clone() }
+    if domain.ends_with(".test") || domain.ends_with("example.test") { return "".clone() }
+    "https://icons.duckduckgo.com/ip3/${domain}.ico".clone()
+}

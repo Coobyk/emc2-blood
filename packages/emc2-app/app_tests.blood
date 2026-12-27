@@ -59,7 +59,7 @@ test "renders every primary page" {
     let cx = bloodui.TestAppContext.new()
     defer cx.close()
     let win = test_window(mut cx)?
-    for page in ["today", "attention", "inbox", "sent", "archive", "snoozed", "drafts", "scheduled", "handled", "compose", "settings", "contacts", "calendar", "commands"] {
+    for page in ["today", "attention", "inbox", "sent", "archive", "snoozed", "drafts", "scheduled", "handled", "compose", "settings", "contacts", "calendar", "sessions", "projects", "commands"] {
         assert render_page(mut cx, win, page.clone())
     }
 }

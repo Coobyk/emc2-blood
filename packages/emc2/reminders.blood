@@ -1,0 +1,91 @@
+namespace emc2
+
+pub fn add_reply_reminder(mut ws: Workspace, messageId: str, accountId: str, dueDate: str, note: str, now: i64) -> ReplyReminder {
+    let reminder = ReplyReminder {
+        id: ws.new_id("rem"),
+        messageId: messageId.clone(),
+        accountId: accountId.clone(),
+        dueDate: dueDate.clone(),
+        note: note.clone(),
+        done: false,
+        createdAt: now,
+    }
+    ws.reminders.push(reminder.clone())
+    reminder
+}
+
+pub fn reminder_date_from(ws: Workspace, now: i64) -> str {
+    let days = ws.settings.replyReminderDays.to_i64()
+    let base = now / 86400000i64
+    date_from_days(base + days)
+}
+
+pub fn create_reminder_for_reply(mut ws: Workspace, sourceMessageId: str, accountId: str, now: i64) -> ReplyReminder {
+    let due = reminder_date_from(ws.clone(), now)
+    add_reply_reminder(mut ws, sourceMessageId, accountId, due, "Waiting for a reply", now)
+}
+
+pub fn complete_reminder(mut ws: Workspace, id: str) -> bool {
+    for i in 0..ws.reminders.len() {
+        if ws.reminders[i].id == id {
+            ws.reminders[i].done = true
+            return true
+        }
+    }
+    false
+}
+
+pub fn reopen_reminder(mut ws: Workspace, id: str) -> bool {
+    for i in 0..ws.reminders.len() {
+        if ws.reminders[i].id == id {
+            ws.reminders[i].done = false
+            return true
+        }
+    }
+    false
+}
+
+pub fn snooze_reminder(mut ws: Workspace, id: str, dueDate: str) -> bool {
+    for i in 0..ws.reminders.len() {
+        if ws.reminders[i].id == id {
+            ws.reminders[i].dueDate = dueDate.clone()
+            ws.reminders[i].done = false
+            return true
+        }
+    }
+    false
+}
+
+pub fn delete_reminder(mut ws: Workspace, id: str) -> bool {
+    for i in 0..ws.reminders.len() {
+        if ws.reminders[i].id == id {
+            let _ = try { ws.reminders.remove(i)? } catch { _ => ws.reminders[i].clone() }
+            return true
+        }
+    }
+    false
+}
+
+pub fn due_reminders(ws: Workspace, date: str) -> Vec<ReplyReminder> {
+    let out: Vec<ReplyReminder> = []
+    for r in ws.reminders {
+        if !r.done && !r.dueDate.is_empty() && r.dueDate <= date { out.push(r.clone()) }
+    }
+    out.sort_by { (a: ReplyReminder, b: ReplyReminder) -> std.Ordering => a.dueDate.cmp(b.dueDate) }
+    out
+}
+
+pub fn upcoming_reminders(ws: Workspace, fromDate: str, limit: u64) -> Vec<ReplyReminder> {
+    let out: Vec<ReplyReminder> = []
+    for r in ws.reminders {
+        if !r.done && r.dueDate >= fromDate { out.push(r.clone()) }
+    }
+    out.sort_by { (a: ReplyReminder, b: ReplyReminder) -> std.Ordering => a.dueDate.cmp(b.dueDate) }
+    if out.len() > limit { out.slice(0u64, limit) } else { out }
+}
+
+pub fn reminders_for_message(ws: Workspace, messageId: str) -> Vec<ReplyReminder> {
+    let out: Vec<ReplyReminder> = []
+    for r in ws.reminders { if r.messageId == messageId { out.push(r.clone()) } }
+    out
+}

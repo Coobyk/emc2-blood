@@ -1,0 +1,94 @@
+namespace emc2
+
+pub enum SessionError { Invalid { message: str }, Conflict { message: str } }
+
+pub fn valid_session(s: WorkSession) -> bool {
+    if s.title.trim().is_empty() { return false }
+    if !date_is_valid(s.date.clone()) { return false }
+    if s.startMin >= 1440u32 || s.endMin > 1440u32 || s.endMin <= s.startMin { return false }
+    s.state == "planned" || s.state == "finished" || s.state == "removed"
+}
+
+pub fn session_overlap(a: WorkSession, b: WorkSession) -> bool {
+    if a.date != b.date || !a.busy || !b.busy { return false }
+    a.startMin < b.endMin && b.startMin < a.endMin
+}
+
+pub fn session_conflict(ws: Workspace, s: WorkSession) -> Option<WorkSession> {
+    for other in ws.workSessions {
+        if other.id == s.id || other.state != "planned" { continue }
+        if session_overlap(other.clone(), s.clone()) { return .Some(other.clone()) }
+    }
+    .None
+}
+
+pub fn session_calendar_conflict(ws: Workspace, s: WorkSession) -> Option<CalendarEvent> {
+    for e in ws.events {
+        if e.id == s.id || e.date != s.date || e.allDay { continue }
+        if s.startMin < e.endMin && e.startMin < s.endMin { return .Some(e.clone()) }
+    }
+    .None
+}
+
+pub fn add_work_session(mut ws: Workspace, mut s: WorkSession, now: i64) -> WorkSession fails { SessionError } {
+    if s.id.is_empty() { s.id = ws.new_id("ses"); }
+    if s.state.is_empty() { s.state = "planned" }
+    if !valid_session(s.clone()) { fail SessionError.Invalid { message: "Check the session title and time" } }
+    if session_conflict(ws.clone(), s.clone()) is .Some(_) { fail SessionError.Conflict { message: "Conflicts with another work session" } }
+    s.createdAt = if s.createdAt == 0i64 { now } else { s.createdAt }
+    ws.workSessions.push(s.clone())
+    s.clone()
+}
+
+pub fn update_work_session(mut ws: Workspace, mut s: WorkSession) -> WorkSession fails { SessionError } {
+    if !valid_session(s.clone()) { fail SessionError.Invalid { message: "Check the session title and time" } }
+    if session_conflict(ws.clone(), s.clone()) is .Some(_) { fail SessionError.Conflict { message: "Conflicts with another work session" } }
+    let found = false
+    for i in 0..ws.workSessions.len() {
+        if ws.workSessions[i].id == s.id { ws.workSessions[i] = s.clone(); found = true; break }
+    }
+    if !found { fail SessionError.Invalid { message: "Session not found" } }
+    s.clone()
+}
+
+pub fn finish_session(mut ws: Workspace, id: str, now: i64) -> bool {
+    for i in 0..ws.workSessions.len() {
+        if ws.workSessions[i].id == id {
+            ws.workSessions[i].state = "finished"
+            return true
+        }
+    }
+    false
+}
+
+pub fn remove_session(mut ws: Workspace, id: str, now: i64) -> bool {
+    for i in 0..ws.workSessions.len() {
+        if ws.workSessions[i].id == id {
+            ws.workSessions[i].state = "removed"
+            return true
+        }
+    }
+    false
+}
+
+pub fn sessions_for_date(ws: Workspace, date: str) -> Vec<WorkSession> {
+    let out: Vec<WorkSession> = []
+    for s in ws.workSessions {
+        if s.date == date && s.state != "removed" { out.push(s.clone()) }
+    }
+    out.sort_by { (a: WorkSession, b: WorkSession) -> std.Ordering => a.startMin.cmp(b.startMin) }
+    out
+}
+
+pub fn sessions_for_task(ws: Workspace, taskId: str) -> Vec<WorkSession> {
+    let out: Vec<WorkSession> = []
+    for s in ws.workSessions {
+        if s.taskId == taskId && s.state != "removed" { out.push(s.clone()) }
+    }
+    out.sort_by { (a: WorkSession, b: WorkSession) -> std.Ordering => a.startMin.cmp(b.startMin) }
+    out
+}
+
+pub fn session_time_label(s: WorkSession) -> str {
+    "${pad2(s.startMin.to_u64() / 60u64)}:${pad2(s.startMin.to_u64() % 60u64)}-${pad2(s.endMin.to_u64() / 60u64)}:${pad2(s.endMin.to_u64() % 60u64)}"
+}

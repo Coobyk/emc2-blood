@@ -1,0 +1,133 @@
+namespace emc2
+
+pub enum AiError { MissingKey { message: str }, BadResponse { message: str }, Provider { message: str } }
+
+pub fn openai_endpoint(provider: str) -> str {
+    match provider {
+        "openai" => "https://api.openai.com/v1/chat/completions"
+        "anthropic" => "https://api.anthropic.com/v1/messages"
+        "openrouter" => "https://openrouter.ai/api/v1/chat/completions"
+        "deepseek" => "https://api.deepseek.com/chat/completions"
+        "groq" => "https://api.groq.com/openai/v1/chat/completions"
+        "mistral" => "https://api.mistral.ai/v1/chat/completions"
+        "xai" => "https://api.x.ai/v1/chat/completions"
+        _ => "https://api.openai.com/v1/chat/completions"
+    }
+}
+
+pub fn openai_model(provider: str) -> str {
+    match provider {
+        "openai" => "gpt-4o-mini"
+        "anthropic" => "claude-3-5-sonnet-20241022"
+        "openrouter" => "openai/gpt-4o-mini"
+        "deepseek" => "deepseek-chat"
+        "groq" => "llama-3.1-70b-versatile"
+        "mistral" => "mistral-small-latest"
+        "xai" => "grok-2-latest"
+        _ => "gpt-4o-mini"
+    }
+}
+
+pub fn jev_endpoint(provider: str) -> str {
+    match provider {
+        "vercel" => "https://ai-gateway.vercel.sh/typesafe/v1/systemone"
+        "openrouter" => "https://openrouter.ai/api/alpha/decisions"
+        _ => "https://api.typesafe.ai/v1/systemone"
+    }
+}
+
+pub fn jev_model(provider: str) -> str {
+    match provider {
+        "vercel" => "typesafe-ai/jev"
+        "openrouter" => "typesafe/jev-1.13"
+        _ => "jev-latest"
+    }
+}
+
+fn parse_chat_content(body: str) -> Option<str> {
+    let cursor = std.json.Cursor.new(std.bytes.of_str(body.clone()).view_of())
+    let choices = cursor.field("choices") catch { _ => return .None }
+    let first = choices.index(0u64) catch { _ => return .None }
+    let message = first.field("message") catch { _ => return .None }
+    let content = opt_content(message) ?? return .None
+    .Some(content)
+}
+
+priv fn opt_content(c: std.json.Cursor) -> Option<str> {
+    opt_str_safe(c, "content".clone())
+}
+
+pub fn chat_completion(endpoint: str, key: str, model: str, system: str, user: str) -> str needs { http.Client } fails { AiError, http.ClientError } {
+    if key.is_empty() { fail AiError.MissingKey { message: "No API key configured" } }
+    let payload = "{\"model\":${json_q(model.clone())},\"messages\":[{\"role\":\"system\",\"content\":${json_q(system.clone())}},{\"role\":\"user\",\"content\":${json_q(user.clone())}}],\"temperature\":0.2}"
+    let req = http.ClientRequest.post(endpoint.clone()).with_bearer(key.clone()) catch { _ => fail AiError.Provider { message: "Invalid API key header" } }
+    let request = req.with_json_body(payload)
+    let resp = http.Client.execute(request)?
+    if !resp.is_ok() { fail AiError.Provider { message: "AI provider returned HTTP ${resp.status}" } }
+    let body = resp.text()?
+    match parse_chat_content(body.clone()) {
+        .Some(content) => content
+        .None => {
+            let cursor = std.json.Cursor.new(std.bytes.of_str(body.clone()).view_of())
+            if opt_str_safe(cursor, "content".clone()) is .Some(text) { return text }
+            fail AiError.BadResponse { message: "AI provider response was not understood" }
+        }
+    }
+}
+
+pub fn prepare_reply(ws: Workspace, m: Message, instruction: str, provider: str, key: str, endpoint: str, model: str) -> str needs { http.Client } fails { AiError, http.ClientError } {
+    let ep = if endpoint.is_empty() { openai_endpoint(provider.clone()) } else { endpoint.clone() }
+    let md = if model.is_empty() { openai_model(provider.clone()) } else { model.clone() }
+    let body_text = truncate_text(m.body.clone(), 24000u64)
+    let user = "Subject: ${m.subject}\nFrom: ${m.fromName} <${m.fromEmail}>\nTo: ${m.to}\n\n${body_text}\n\nInstruction: ${instruction}"
+    chat_completion(ep, key, md, "You write concise, professional email replies in plain text. Never invent facts.", user)?
+}
+
+pub fn jev_provider_name(provider: str) -> str {
+    match provider {
+        "vercel" => "Vercel AI Gateway"
+        "openrouter" => "OpenRouter"
+        _ => "TypeSafe"
+    }
+}
+
+pub fn classify_with_jev(m: Message, provider: str, key: str, endpoint: str, model: str) -> Classification needs { http.Client } fails { AiError, http.ClientError } {
+    if key.is_empty() { fail AiError.MissingKey { message: "No Jev API key configured" } }
+    let ep = if endpoint.is_empty() { jev_endpoint(provider.clone()) } else { endpoint.clone() }
+    let md = if model.is_empty() { jev_model(provider.clone()) } else { model.clone() }
+    let state = "{\"sender\":${json_q(m.fromEmail.clone())},\"subject\":${json_q(m.subject.clone())},\"preview\":${json_q(truncate_text(m.snippet.clone(), 220u64))}}"
+    let options = "[\"primary\",\"social\",\"promotions\",\"newsletters\",\"transactions\",\"updates\"]"
+    let body = "{\"model\":${json_q(md)},\"state\":${state},\"questions\":[{\"question\":\"category\",\"options\":${options}},{\"question\":\"relevance\",\"options\":[\"1\",\"2\",\"3\"]}]}"
+    let req = http.ClientRequest.post(ep.clone()).with_bearer(key.clone()) catch { _ => fail AiError.Provider { message: "Invalid API key header" } }
+    let resp = http.Client.execute(req.with_json_body(body))?
+    if !resp.is_ok() { fail AiError.Provider { message: "Jev returned HTTP ${resp.status}" } }
+    let text = resp.text()?
+    let lower = ascii_lower(text.clone())
+    let category = "primary"
+    for c in CATEGORIES {
+        if lower.contains("\"${c}\"") || lower.contains("\"option\":\"${c}\"") { category = c.clone(); break }
+    }
+    let relevance: u8 = if lower.contains("\"3\"") || lower.contains("high") { 3u8 } else if lower.contains("\"2\"") || lower.contains("medium") { 2u8 } else { 1u8 }
+    let important = relevance >= 3u8
+    Classification { category, important, relevance, reason: "Jev (${jev_provider_name(provider.clone())})" }
+}
+
+pub fn apply_jev_sorting(mut ws: Workspace, provider: str, key: str, endpoint: str, model: str) -> u64 needs { http.Client } fails { http.ClientError } {
+    let changed: u64 = 0u64
+    for i in 0..ws.messages.len() {
+        let m = ws.messages[i].clone()
+        if m.manualCategory || m.direction != "received" || m.mailbox != "inbox" { continue }
+        if !m.read || m.important { continue }
+        let cls = classify_with_jev(m.clone(), provider.clone(), key.clone(), endpoint.clone(), model.clone()) catch { _ => continue }
+        if cls.category != m.category {
+            ws.messages[i].category = cls.category.clone()
+            ws.messages[i].important = cls.important
+            changed += 1u64
+        }
+    }
+    changed
+}
+
+pub fn ai_configured(ws: Workspace) -> bool {
+    !ws.settings.aiKey.is_empty() || !ws.settings.jevKey.is_empty()
+}

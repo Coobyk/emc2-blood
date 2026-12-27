@@ -1,0 +1,30 @@
+namespace emc2
+
+pub fn remote_search(mut ws: Workspace, accountId: str, query: str, limit: u64, timeout_ms: u64) -> u64 needs { std.sys.Host, http.Client } {
+    let account = match ws.find_account(accountId.clone()) { .Some(a) => a, .None => { return 0u64 } }
+    let kind = account_kind(account.clone())
+    if kind == "google" {
+        let fresh = ensure_oauth_token(mut ws, accountId.clone()) catch { _ => return 0u64 }
+        let ids = gmail_list_ids(fresh.oauthAccess.clone(), query.clone(), limit)
+        let before = ws.messages.len()
+        let fetched: Vec<Message> = []
+        for id in ids {
+            if gmail_fetch_message(fresh.oauthAccess.clone(), id.clone(), accountId.clone(), ws.clone()) is .Some(m) { fetched.push(m) }
+        }
+        let added = 0u64
+        for m in fetched {
+            let exists = false
+            for i in 0..ws.messages.len() {
+                if ws.messages[i].id == m.id { exists = true; ws.messages[i].read = m.read; ws.messages[i].body = m.body.clone() }
+            }
+            if !exists { ws.messages.push(m.clone()); added += 1u64 }
+        }
+        let _ = before
+        return added
+    }
+    if kind == "imap" {
+        let report = imap_search_fetch(mut ws, accountId.clone(), query.clone(), limit, timeout_ms) catch { _ => { let r = ImapSyncReport {}; r } }
+        return report.added
+    }
+    0u64
+}
