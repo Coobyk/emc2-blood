@@ -164,6 +164,7 @@ priv fn run_app() -> u8 needs { ui.WindowHost, std.sys.Host, http.Client } {
         }
     }
     load_fonts(mut native)
+    load_icons(mut native)
     let app = bloodui.App.new()
     let entity = try { app.new_entity(initial)? } catch {
         _ => { let _ = std.sys.Stdio.eprintln("emc2: could not allocate app state"); app.close(); return 2u8 }

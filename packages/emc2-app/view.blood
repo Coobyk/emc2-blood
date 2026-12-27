@@ -121,6 +121,10 @@ priv fn meta(text: str, size: f32, color: bloodui.Rgba) -> bloodui.TextElement {
 
 priv fn el(id: str) -> bloodui.ElementId { bloodui.ElementId.new(id.clone()) }
 
+priv fn ic(name: str, size: f32, color: bloodui.Rgba) -> bloodui.Svg {
+    bloodui.Svg.new(name.clone(), bloodui.size(bloodui.px(size), bloodui.px(size))).tint(color)
+}
+
 priv fn field_box(state: UiState, p: Palette, field: str, placeholder: str) -> bloodui.Div {
     let editing = state.editing == field
     let value = if editing { state.field_buf.clone() } else { emc2app.field_value(state.clone(), field.clone()) }
@@ -170,11 +174,12 @@ pub fn root(state: UiState) -> bloodui.Div {
     row
 }
 
-priv fn nav_item(state: UiState, p: Palette, page: str, label: str, count: u64) -> bloodui.Div {
+priv fn nav_item(state: UiState, p: Palette, page: str, icon_name: str, label: str, count: u64) -> bloodui.Div {
     let active = state.page == page
     let bg = if active { p.selected } else { p.frame }
     let item = bloodui.div().id(el("nav:${page}")).flex().flex_row().items_center().w_full().h(.Px(NAV_HEIGHT))
-        .px(8.0).gap(8.0).rounded(p.radius).bg(bg).cursor_pointer()
+        .px(8.0).gap(10.0).rounded(p.radius).bg(bg).cursor_pointer()
+    item = item.child(ic(icon_name, 16.0, if active { p.ink } else { p.nav_ink }))
     item = item.child(tx(label, BODY_SIZE, if active { p.ink } else { p.nav_ink }))
     item = item.child(spacer())
     if count > 0u64 { item = item.child(meta("${count}", META_SIZE, p.muted)) }
@@ -186,10 +191,10 @@ priv fn nav_heading(label: str, p: Palette) -> bloodui.Div {
         .child(tx(label, META_SIZE, p.muted))
 }
 
-priv fn nav_group(state: UiState, p: Palette, title: str, rows: Vec<(str, str, u64)>) -> bloodui.Div {
+priv fn nav_group(state: UiState, p: Palette, title: str, rows: Vec<(str, str, str, u64)>) -> bloodui.Div {
     let group = bloodui.div().mt(10.0).flex().flex_col().gap(1.0).child(nav_heading(title, p))
     for row in rows {
-        group = group.child(nav_item(state.clone(), p, row.0, row.1, row.2))
+        group = group.child(nav_item(state.clone(), p, row.0, row.1, row.2, row.3))
     }
     group
 }
@@ -201,29 +206,30 @@ priv fn sidebar(state: UiState, p: Palette) -> bloodui.Div {
     let nav = bloodui.div().flex().flex_col().flex_1().min_h(.Px(0.0)).px(12.0).pt(8.0).pb(16.0).gap(1.0)
     let compose = bloodui.div().id(el("compose")).flex().flex_row().items_center().w_full().h(.Px(32.0)).px(10.0).gap(8.0)
         .rounded(p.radius).bg(p.raised).border_1().border_color(p.rule).cursor_pointer()
+        .child(ic("compose", 15.0, p.ink))
         .child(tx_w("New message", BODY_SIZE, p.ink, .Medium))
         .child(spacer())
         .child(bloodui.div().flex().items_center().justify_center().h(.Px(18.0)).min_w(.Px(18.0)).px(4.0).rounded(4.0).bg(p.soft)
             .child(meta("C", META_SIZE, p.muted)))
     nav = nav.child(compose)
     nav = nav.child(nav_group(state.clone(), p, "Workspace", [
-        ("today", "Today", 0u64),
-        ("calendar", "Calendar", 0u64),
-        ("projects", "Projects", 0u64),
-        ("sessions", "Work sessions", 0u64),
-        ("contacts", "Contacts", 0u64),
+        ("today", "today", "Today", 0u64),
+        ("calendar", "calendar", "Calendar", 0u64),
+        ("projects", "projects", "Projects", 0u64),
+        ("sessions", "agents", "Work sessions", 0u64),
+        ("contacts", "contacts", "Contacts", 0u64),
     ]))
     let unread = state.ws.inbox_unread_count()
     nav = nav.child(nav_group(state.clone(), p, "Mail", [
-        ("attention", "Needs attention", 0u64),
-        ("inbox", "Inbox", unread),
-        ("drafts", "Drafts", state.ws.drafts.len()),
-        ("snoozed", "Snoozed", 0u64),
-        ("handled", "Handled", 0u64),
-        ("archive", "Archive", 0u64),
-        ("sent", "Sent", 0u64),
-        ("waiting", "Waiting", 0u64),
-        ("all", "All cached", 0u64),
+        ("attention", "star", "Needs attention", 0u64),
+        ("inbox", "inbox", "Inbox", unread),
+        ("drafts", "drafts", "Drafts", state.ws.drafts.len()),
+        ("snoozed", "snooze", "Snoozed", 0u64),
+        ("handled", "done", "Handled", 0u64),
+        ("archive", "archive", "Archive", 0u64),
+        ("sent", "sent", "Sent", 0u64),
+        ("waiting", "reply", "Waiting", 0u64),
+        ("all", "cached", "All cached", 0u64),
     ]))
     let pinned = emc2.pinned_views(state.ws.clone())
     if pinned.len() > 0u64 {
@@ -237,8 +243,9 @@ priv fn sidebar(state: UiState, p: Palette) -> bloodui.Div {
     }
     if state.ws.accounts.len() > 0u64 {
         let accounts = bloodui.div().mt(10.0).flex().flex_col().gap(1.0).child(nav_heading("Accounts", p))
-        accounts = accounts.child(bloodui.div().id(el("acct:all")).flex().flex_row().items_center().h(.Px(NAV_HEIGHT)).px(8.0)
+        accounts = accounts.child(bloodui.div().id(el("acct:all")).flex().flex_row().items_center().h(.Px(NAV_HEIGHT)).px(8.0).gap(10.0)
             .bg(if state.account.is_empty() { p.selected } else { p.frame }).rounded(p.radius).cursor_pointer()
+            .child(ic("accounts", 16.0, p.nav_ink))
             .child(tx("All accounts", BODY_SIZE, p.nav_ink)))
         for a in state.ws.accounts {
             let count = state.ws.unread_count(a.id.clone())
@@ -259,9 +266,9 @@ priv fn sidebar(state: UiState, p: Palette) -> bloodui.Div {
         .child(bloodui.div().id(el("accounts:sync")).flex().flex_row().items_center().flex_1().gap(8.0).cursor_pointer()
             .child(bloodui.div().w(.Px(6.0)).h(.Px(6.0)).rounded_full().bg(if synced { p.success } else { p.muted }).flex_shrink_0())
             .child(tx(status, PREVIEW_SIZE, p.muted)))
-        .child(bloodui.div().id(el("nav:settings")).flex().flex_row().items_center().justify_center().h(.Px(28.0)).px(8.0)
+        .child(bloodui.div().id(el("nav:settings")).flex().flex_row().items_center().justify_center().h(.Px(28.0)).w(.Px(28.0))
             .rounded(p.radius).bg(if state.page == "settings" { p.selected } else { p.frame }).cursor_pointer()
-            .child(tx("Settings", PREVIEW_SIZE, if state.page == "settings" { p.ink } else { p.nav_ink })))
+            .child(ic("settings", 16.0, if state.page == "settings" { p.ink } else { p.nav_ink })))
     col = col.child(footer)
     col
 }
@@ -271,14 +278,18 @@ priv fn topbar(state: UiState, p: Palette) -> bloodui.Div {
         else if state.search.is_empty() { "Search mail ( / )".clone() } else { state.search.clone() }
     let search_color = if state.search.is_empty() && state.editing != "search" { p.muted } else { p.ink }
     let search = bloodui.div().id(el("field:search")).flex().flex_row().items_center().w(.Px(HEADER_SEARCH_WIDTH)).flex_shrink_0()
-        .h(.Px(HEADER_SEARCH_HEIGHT)).px(10.0).rounded(p.radius).bg(p.soft).cursor_pointer()
+        .h(.Px(HEADER_SEARCH_HEIGHT)).px(10.0).gap(8.0).rounded(p.radius).bg(p.soft).cursor_pointer()
+        .child(ic("search", 14.0, p.muted))
         .child(tx(search_text, BODY_SIZE, search_color))
     bloodui.div().flex().flex_row().items_center().h(.Px(HEADER_HEIGHT)).flex_none().pt(FRAME_GAP).px(16.0).gap(8.0)
         .child(bloodui.div().max_w(.Px(104.0)).child(tx_w(page_title(state.clone()), BODY_SIZE, p.ink, .Semibold)))
         .child(spacer())
         .child(search)
         .child(spacer())
-        .child(btn("commands", "Commands", p, false))
+        .child(bloodui.div().id(el("commands")).flex().flex_row().items_center().gap(6.0).h(.Px(CONTROL_HEIGHT)).px(10.0)
+            .rounded(p.radius).bg(p.soft).cursor_pointer()
+            .child(ic("commands", 14.0, p.ink))
+            .child(tx_w("Commands", BODY_SIZE, p.ink, .Medium)))
 }
 
 priv fn viewport(move content: bloodui.Div, p: Palette) -> bloodui.Div {
