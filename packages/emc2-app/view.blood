@@ -158,6 +158,23 @@ priv fn chip(id: str, label: str, p: Palette, active: bool) -> bloodui.Div {
         .child(tx(label, PREVIEW_SIZE, fg))
 }
 
+priv fn seg_item(id: str, label: str, p: Palette, active: bool) -> bloodui.Div {
+    bloodui.div().id(el(id)).flex().flex_row().items_center().justify_center().flex_shrink_0()
+        .h(.Px(24.0)).px(10.0).rounded(4.0).bg(if active { p.pane } else { p.soft }).cursor_pointer()
+        .child(tx(label, PREVIEW_SIZE, if active { p.ink } else { p.muted }))
+}
+
+priv fn seg_bar(p: Palette) -> bloodui.Div {
+    bloodui.div().flex().flex_row().items_center().gap(2.0).p(2.0).rounded(p.radius).bg(p.soft)
+}
+
+priv fn switch(id: str, on: bool, p: Palette) -> bloodui.Div {
+    let track = bloodui.div().id(el(id)).flex().flex_row().items_center().w(.Px(34.0)).h(.Px(20.0)).p(2.0)
+        .rounded_full().bg(if on { p.primary } else { p.soft }).border_1().border_color(if on { p.primary } else { p.rule }).cursor_pointer()
+    let thumb = bloodui.div().w(.Px(14.0)).h(.Px(14.0)).rounded_full().bg(if on { p.primary_ink } else { p.muted }).flex_shrink_0()
+    if on { track.child(spacer()).child(thumb) } else { track.child(thumb).child(spacer()) }
+}
+
 priv fn dot(color: bloodui.Rgba) -> bloodui.Div {
     bloodui.div().w(.Px(7.0)).h(.Px(7.0)).rounded_full().bg(color).flex_shrink_0()
 }
@@ -298,6 +315,16 @@ priv fn viewport(move content: bloodui.Div, p: Palette) -> bloodui.Div {
         .child(content)
 }
 
+priv fn modal_overlay(move under: bloodui.Div, move card: bloodui.Div, p: Palette, width: f32, height: f32) -> bloodui.Div {
+    let stack = bloodui.div().flex().flex_col().size_full().relative()
+    stack = stack.child(bloodui.div().flex().flex_col().flex_1().min_h(.Px(0.0)).child(under))
+    let dialog = bloodui.div().flex().flex_col().w(.Px(width)).h(.Px(height))
+        .bg(p.raised).rounded(10.0).border_1().border_color(p.rule).overflow_hidden().child(card)
+    let backdrop = bloodui.div().absolute().top(.Px(0.0)).left(.Px(0.0)).w_full().h_full()
+        .bg(bloodui.rgba(0x000000A6)).flex().items_center().justify_center().child(dialog)
+    stack.child(backdrop)
+}
+
 priv fn main_area(state: UiState, p: Palette) -> bloodui.Div {
     let col = bloodui.div().flex().flex_col().flex_1().min_w(.Px(0.0)).h_full()
     col = col.child(topbar(state.clone(), p))
@@ -326,7 +353,17 @@ priv fn main_area(state: UiState, p: Palette) -> bloodui.Div {
     } else {
         bloodui.div().flex_1().items_center().justify_center().child(tx("Unknown page", BODY_SIZE, p.muted))
     }
-    col = col.child(viewport(page, p))
+    if state.page == "compose" {
+        let under_state = state.clone()
+        under_state.page = "inbox".clone()
+        let under = mail_page(under_state, p)
+        col = col.child(viewport(modal_overlay(under, page, p, 720.0, 560.0), p))
+    } else if state.page == "commands" {
+        let under = bloodui.div().flex_1()
+        col = col.child(viewport(modal_overlay(under, page, p, 620.0, 560.0), p))
+    } else {
+        col = col.child(viewport(page, p))
+    }
     if !state.toast.is_empty() {
         let fg = if state.toast_error { p.danger } else { p.ink }
         let toast_row = bloodui.div().flex().flex_row().items_center().mx(12.0).mb(8.0).px(12.0).h(.Px(36.0)).gap(10.0)
@@ -594,10 +631,12 @@ priv fn compose_page(state: UiState, p: Palette) -> bloodui.Div {
     tpl_row = tpl_row.child(tx("Templates:", 11.5, p.muted))
     if state.ws.templates.len() > 0u64 { tpl_row = tpl_row.child(btn("compose:template:first", state.ws.templates[0].name.clone(), p, false)) }
     tpl_row = tpl_row.child(spacer())
-    tpl_row = tpl_row.child(tx("Undo delay:", 11.0, p.muted))
+    tpl_row = tpl_row.child(tx("Undo delay:", PREVIEW_SIZE, p.muted))
+    let delays = seg_bar(p)
     for d in [0u64, 5u64, 10u64, 30u64] {
-        tpl_row = tpl_row.child(chip("compose:delay:${d}", "${d}s", p, state.ws.settings.undoDelay == d))
+        delays = delays.child(seg_item("compose:delay:${d}", "${d}s", p, state.ws.settings.undoDelay == d))
     }
+    tpl_row = tpl_row.child(delays)
     col = col.child(tpl_row)
     let body_text = if state.editing == "composeBody" { state.field_buf.clone() }
         else if state.compose.body.is_empty() { "Write your message...".clone() } else { state.compose.body.clone() }
@@ -719,7 +758,7 @@ priv fn settings_content(state: UiState, p: Palette) -> bloodui.Div {
     } else if section == "Phone access" {
         col = col.child(bloodui.div().flex().flex_row().items_center().gap(8.0)
             .child(tx("Phone access (LAN/HTTP; pair code required)", 12.5, p.body))
-            .child(btn("phone:toggle", if state.ws.settings.phoneAccessEnabled { "On" } else { "Off" }, p, state.ws.settings.phoneAccessEnabled)))
+            .child(switch("phone:toggle", state.ws.settings.phoneAccessEnabled, p)))
         col = col.child(bloodui.div().flex().flex_row().items_center().gap(8.0)
             .child(btn("phone:pair", "Generate pair code", p, false))
             .child(btn("phone:serve", "How to serve", p, false))
@@ -728,7 +767,7 @@ priv fn settings_content(state: UiState, p: Palette) -> bloodui.Div {
     } else if section == "Reminders" {
         col = col.child(bloodui.div().flex().flex_row().items_center().gap(8.0)
             .child(tx("Automatic reply reminders", 12.5, p.body))
-            .child(btn("settings:reminder-toggle", if state.ws.settings.replyReminderEnabled { "On" } else { "Off" }, p, state.ws.settings.replyReminderEnabled)))
+            .child(switch("settings:reminder-toggle", state.ws.settings.replyReminderEnabled, p)))
         col = col.child(field_box(state.clone(), p, "setting:reminderDays", "Days"))
         col = col.child(tx("Set days from the CLI: emc2 reminders --add MESSAGE_ID", 11.5, p.muted))
         for r in state.ws.reminders {
@@ -742,7 +781,7 @@ priv fn settings_content(state: UiState, p: Palette) -> bloodui.Div {
     } else if section == "Sender logos" {
         col = col.child(bloodui.div().flex().flex_row().items_center().gap(8.0)
             .child(tx("Show sender badges", 12.5, p.body))
-            .child(btn("settings:logos", if state.ws.settings.senderLogos { "On" } else { "Off" }, p, state.ws.settings.senderLogos)))
+            .child(switch("settings:logos", state.ws.settings.senderLogos, p)))
         col = col.child(tx("Known senders use brand colours; others use a deterministic colour derived from their domain. Remote logo fetching is not enabled.", 11.5, p.muted))
     } else if section == "Inbox" {
         let row = bloodui.div().flex().flex_row().gap(6.0)
@@ -752,7 +791,7 @@ priv fn settings_content(state: UiState, p: Palette) -> bloodui.Div {
         col = col.child(tx("Opening view", 12.0, p.muted)).child(row)
         col = col.child(bloodui.div().flex().flex_row().gap(8.0).items_center()
             .child(tx("Inbox autopilot (off by default; skips first import)", 12.5, p.body))
-            .child(btn("settings:autopilot", if state.ws.settings.autopilotEnabled { "On" } else { "Off" }, p, state.ws.settings.autopilotEnabled)))
+            .child(switch("settings:autopilot", state.ws.settings.autopilotEnabled, p)))
     } else if section == "Sorting" {
         col = col.child(tx("Taught sender rules", 12.0, p.muted))
         if state.ws.rules.len() == 0u64 { col = col.child(tx("No rules yet. Use Move to tab and teach in a message.", 11.5, p.muted)) }
@@ -785,7 +824,7 @@ priv fn settings_content(state: UiState, p: Palette) -> bloodui.Div {
     } else if section == "Notifications" {
         col = col.child(bloodui.div().flex().flex_row().items_center().gap(8.0)
             .child(tx("Notification sound", 12.5, p.body))
-            .child(btn("settings:sound", if state.ws.settings.notifySound { "On" } else { "Off" }, p, state.ws.settings.notifySound)))
+            .child(switch("settings:sound", state.ws.settings.notifySound, p)))
         col = col.child(tx("New unread arrivals appear as in-app toasts after the initial import. Errors stay until dismissed.", 11.5, p.muted))
     } else if section == "Keyboard" {
         for (key, label) in [("j / k", "Move selection"), ("o / Enter", "Open message"), ("Esc", "Close reader"), ("i", "Inbox"), ("/", "Search"), ("c", "Compose"), ("r / a / f", "Reply / Reply all / Forward"), ("e", "Archive"), ("b", "Snooze"), ("s", "Pin"), ("u", "Read/unread"), ("h", "Handled"), ("Cmd/Ctrl+K", "Commands")] {
@@ -794,24 +833,24 @@ priv fn settings_content(state: UiState, p: Palette) -> bloodui.Div {
     } else if section == "Privacy" {
         col = col.child(bloodui.div().flex().flex_row().items_center().gap(8.0)
             .child(tx("Privacy mode (masks names, addresses and quoted text)", 12.5, p.body))
-            .child(btn("settings:privacy-toggle", if state.ws.settings.privacy { "On" } else { "Off" }, p, state.ws.settings.privacy)))
+            .child(switch("settings:privacy-toggle", state.ws.settings.privacy, p)))
         col = col.child(tx("Privacy keeps stored data unchanged. Image links containing private names remain blocked.", 11.5, p.muted))
         col = col.child(tx("Privacy words: ${state.ws.privacyWords.len()}", 11.5, p.muted))
     } else if section == "Appearance" {
-        let mode = bloodui.div().flex().flex_row().gap(6.0)
-        mode = mode.child(chip("settings:appearance:system", "System", p, state.ws.settings.appearance == "system"))
-        mode = mode.child(chip("settings:appearance:light", "Light", p, state.ws.settings.appearance == "light"))
-        mode = mode.child(chip("settings:appearance:dark", "Dark", p, state.ws.settings.appearance == "dark"))
-        col = col.child(tx("Mode", 12.0, p.muted)).child(mode)
-        let density = bloodui.div().flex().flex_row().gap(6.0)
-        density = density.child(chip("settings:density:compact", "Compact", p, state.ws.settings.density == "compact"))
-        density = density.child(chip("settings:density:comfortable", "Comfortable", p, state.ws.settings.density == "comfortable"))
-        col = col.child(tx("Density", 12.0, p.muted)).child(density)
-        let design = bloodui.div().flex().flex_row().gap(6.0)
+        let mode = seg_bar(p)
+            .child(seg_item("settings:appearance:system", "System", p, state.ws.settings.appearance == "system"))
+            .child(seg_item("settings:appearance:light", "Light", p, state.ws.settings.appearance == "light"))
+            .child(seg_item("settings:appearance:dark", "Dark", p, state.ws.settings.appearance == "dark"))
+        col = col.child(tx("Mode", PREVIEW_SIZE, p.muted)).child(mode)
+        let density = seg_bar(p)
+            .child(seg_item("settings:density:compact", "Compact", p, state.ws.settings.density == "compact"))
+            .child(seg_item("settings:density:comfortable", "Comfortable", p, state.ws.settings.density == "comfortable"))
+        col = col.child(tx("Density", PREVIEW_SIZE, p.muted)).child(density)
+        let design = seg_bar(p)
         for name in ["minimal", "skeuomorphic", "glass", "brutalist", "soft"] {
-            design = design.child(chip("settings:design:${name}", name.clone(), p, state.ws.settings.designSystem == name))
+            design = design.child(seg_item("settings:design:${name}", name.clone(), p, state.ws.settings.designSystem == name))
         }
-        col = col.child(tx("Design system", 12.0, p.muted)).child(design)
+        col = col.child(tx("Design system", PREVIEW_SIZE, p.muted)).child(design)
         col = col.child(tx("Custom themes (JSON in the palette schema)", 12.0, p.muted))
         let tf = bloodui.div().flex().flex_row().gap(6.0)
         tf = tf.child(field_box(state.clone(), p, "themePath", "Theme JSON path"))
@@ -833,7 +872,7 @@ priv fn settings_content(state: UiState, p: Palette) -> bloodui.Div {
         col = col.child(tx("Messages: ${state.ws.messages.len()}  Accounts: ${state.ws.accounts.len()}  Drafts: ${state.ws.drafts.len()}", 11.5, p.muted))
         col = col.child(bloodui.div().flex().flex_row().items_center().gap(8.0)
             .child(tx("MCP endpoint (off by default; drafts only)", 12.5, p.body))
-            .child(btn("settings:mcp", if state.ws.settings.mcpEnabled { "On" } else { "Off" }, p, state.ws.settings.mcpEnabled)))
+            .child(switch("settings:mcp", state.ws.settings.mcpEnabled, p)))
         col = col.child(bloodui.div().flex().flex_row().items_center().gap(8.0)
             .child(btn("update:check", "Check for updates", p, false))
             .child(tx(state.update_status.clone(), 11.5, p.muted)))
@@ -1107,11 +1146,11 @@ priv fn commands_page(state: UiState, p: Palette) -> bloodui.Div {
     for i in 0..cmd_list.len() {
         let c = cmd_list[i].clone()
         let selected = state.command_index == i
-        col = col.child(bloodui.div().id(el("cmd:${c.id}")).flex().flex_row().items_center().w_full().h(.Px(30.0)).px(10.0).gap(8.0)
+        col = col.child(bloodui.div().id(el("cmd:${c.id}")).flex().flex_row().items_center().w_full().h(.Px(30.0)).flex_shrink_0().px(10.0).gap(8.0)
             .rounded(5.0).bg(if selected { p.selected } else { p.pane }).cursor_pointer()
             .child(tx(c.label.clone(), 12.5, p.body))
             .child(spacer())
-            .child(tx(c.shortcut.clone(), 11.0, p.muted)))
+            .child(meta(c.shortcut.clone(), META_SIZE, p.muted)))
     }
     col
 }
