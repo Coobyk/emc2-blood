@@ -1,0 +1,105 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang lld unzip curl \
+            libxcb1-dev libxcb-xkb-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libwayland-dev libx11-dev libfreetype-dev libharfbuzz-dev \
+            libfontconfig-dev libvulkan-dev libvulkan1
+
+      - name: Install Blood 0.0.24
+        run: |
+          curl -fsSL https://github.com/anomalyco/blood/releases/download/v0.0.24/blood-0.0.24-linux-x86_64.tar.gz -o /tmp/blood.tgz
+          sudo mkdir -p /opt/blood
+          sudo tar -xzf /tmp/blood.tgz -C /opt/blood
+          sudo ln -sf /opt/blood/blood /usr/local/bin/blood
+          blood --version
+
+      - name: Install wgpu-native v29
+        run: |
+          mkdir -p /tmp/wgpu
+          curl -fsSL https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1/wgpu-linux-x86_64-release.zip -o /tmp/wgpu/wgpu.zip
+          unzip -q -d /tmp/wgpu /tmp/wgpu/wgpu.zip
+          sudo cp -r /tmp/wgpu/include/webgpu /usr/include/
+          sudo cp /tmp/wgpu/lib/libwgpu_native.so /usr/lib/
+          sudo cp /tmp/wgpu/lib/libwgpu_native.a /usr/lib/
+          sudo ldconfig
+
+      - name: Fetch Blood packages
+        run: blood pkg fetch
+
+      - name: Check
+        run: blood check
+
+      - name: Test
+        run: blood test
+
+      - name: Lint
+        run: blood lint
+
+      - name: Build binaries
+        run: |
+          mkdir -p dist
+          blood build emc2cli.main -o dist/emc2-cli
+          blood build emc2app.main -o dist/emc2
+
+      - name: Smoke test CLI
+        run: |
+          ./dist/emc2-cli --profile /tmp/emc2-profile version
+          ./dist/emc2-cli --profile /tmp/emc2-profile status
+
+      - name: Package
+        run: |
+          cp LICENSE dist/LICENSE
+          tar -czf emc2-blood-linux-x86_64.tar.gz -C dist emc2 emc2-cli LICENSE
+          sha256sum emc2-blood-linux-x86_64.tar.gz > SHA256SUMS.txt
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: emc2-blood-linux-x86_64
+          path: |
+            emc2-blood-linux-x86_64.tar.gz
+            SHA256SUMS.txt
+
+      - name: Publish latest release
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view latest --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload latest emc2-blood-linux-x86_64.tar.gz SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create latest emc2-blood-linux-x86_64.tar.gz SHA256SUMS.txt \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "Latest build" \
+              --notes "Rolling build from main (${GITHUB_SHA})." \
+              --latest
+          fi
+
+      - name: Publish tagged release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" emc2-blood-linux-x86_64.tar.gz SHA256SUMS.txt \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "${GITHUB_REF_NAME}" \
+            --notes "Build from tag ${GITHUB_REF_NAME}."
