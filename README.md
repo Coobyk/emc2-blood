@@ -2,10 +2,14 @@
 
 ## Download
 
-Latest Linux build (rolling from `main`):
-[emc2-blood-linux-x86_64.tar.gz](https://github.com/Coobyk/emc2-blood/releases/download/latest/emc2-blood-linux-x86_64.tar.gz)
-· [SHA256SUMS.txt](https://github.com/Coobyk/emc2-blood/releases/download/latest/SHA256SUMS.txt)
-· [Release page](https://github.com/Coobyk/emc2-blood/releases/latest)
+Latest builds (rolling from `main`):
+
+- **Windows installer:** [emc2-blood-setup.exe](https://github.com/Coobyk/emc2-blood/releases/download/latest/emc2-blood-setup.exe)
+  · [portable zip](https://github.com/Coobyk/emc2-blood/releases/download/latest/emc2-blood-windows-x86_64.zip)
+  · [SHA256SUMS-windows.txt](https://github.com/Coobyk/emc2-blood/releases/download/latest/SHA256SUMS-windows.txt)
+- **Linux x86_64:** [emc2-blood-linux-x86_64.tar.gz](https://github.com/Coobyk/emc2-blood/releases/download/latest/emc2-blood-linux-x86_64.tar.gz)
+  · [SHA256SUMS.txt](https://github.com/Coobyk/emc2-blood/releases/download/latest/SHA256SUMS.txt)
+- [Release page](https://github.com/Coobyk/emc2-blood/releases/latest)
 
 A native desktop email client ported from
 [collection-of-things/emc2](https://github.com/collection-of-things/emc2) to
