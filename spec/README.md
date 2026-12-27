@@ -10,8 +10,10 @@ This folder is the source-of-truth specification for the Blood port of Emc².
 - **Scope:** user-facing desktop inbox parity for the core mail, search,
   sorting, compose, contacts, saved views, Today, local calendar and settings
   behavior, implemented as a Blood native app whose UI is built with BloodUI.
-- **Destination:** the private `Coobyk` fork used for this port. Ask before
-  making the repository public or publishing artifacts.
+- **Destination:** Coobyk's existing fork `Coobyk/emc2-rs` (it inherited
+  public visibility from an earlier fork). No visibility change, CI or release
+  was performed; the previous Rust tree is preserved on the `rust-port`
+  branch. Ask before any public release action.
 - **Upstream stack:** Rust + GPUI desktop app (`desktop/gpui-prototype`), bundled
   Rust mail service (`server-rs`), encrypted SQLite store.
 - **Target stack:** Blood (0.0.24) with BloodUI (`bloodui` 0.1.0, pin
