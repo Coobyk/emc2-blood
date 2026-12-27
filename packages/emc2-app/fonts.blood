@@ -32,15 +32,16 @@ priv fn find_font_file(name: str) -> str needs { std.sys.Fs, std.sys.Process } {
 }
 
 pub fn load_icons(mut native: bloodui.NativeWindow) needs { ui.WindowHost } {
+    let fallback = bloodui.SpriteAsset {
+        tile: bloodui.AtlasTileId { texture_id: 0u64, tile_id: 0u64 },
+        intrinsic_size: bloodui.size(bloodui.px(0.0), bloodui.px(0.0)),
+    }
+    let _ = native.register_svg_bytes("brand-lumen".clone(), brand_lockup_svg(true), 164u32, 42u32) catch { _ => fallback }
+    let _ = native.register_svg_bytes("brand-mass".clone(), brand_lockup_svg(false), 164u32, 42u32) catch { _ => fallback }
     for name in icon_names() {
         let source = icon_svg(name.clone())
         if source.is_empty() { continue }
-        let _ = native.register_svg_bytes(name.clone(), source, 32u32, 32u32) catch {
-            _ => bloodui.SpriteAsset {
-                tile: bloodui.AtlasTileId { texture_id: 0u64, tile_id: 0u64 },
-                intrinsic_size: bloodui.size(bloodui.px(0.0), bloodui.px(0.0)),
-            }
-        }
+        let _ = native.register_svg_bytes(name.clone(), source, 32u32, 32u32) catch { _ => fallback }
     }
 }
 

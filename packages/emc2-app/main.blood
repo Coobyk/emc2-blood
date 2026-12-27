@@ -4,7 +4,7 @@ pub fn clickable_ids(state: UiState) -> Vec<str> {
     let ids: Vec<str> = []
     for id in [
         "compose", "commands", "undo", "sidebar:toggle", "privacy:toggle", "modal:close", "toast:dismiss",
-        "today:track", "compose:send", "compose:later", "compose:discard", "compose:template:first",
+        "today:track", "today:tab:open", "today:tab:waiting", "today:tab:completed", "compose:send", "compose:later", "compose:discard", "compose:template:first",
         "compose:delay:0", "compose:delay:5", "compose:delay:10", "compose:delay:30",
         "unsub:confirm", "unsub:cancel", "unsub:reveal",
         "reader:reply", "reader:replyall", "reader:forward", "reader:archive", "reader:pin",

@@ -24,6 +24,7 @@ pub struct Palette {
     pub control_hover: bloodui.Rgba
     pub radius: f32
     pub card_radius: f32
+    pub dark: bool
 }
 
 pub const BODY_SIZE: f32 = 13.0
@@ -104,6 +105,7 @@ pub fn palette(state: UiState) -> Palette {
         control_hover: bloodui.rgb(if dark { 0x242424 } else { 0xF1F1EF }),
         radius,
         card_radius,
+        dark,
     }
 }
 
@@ -219,7 +221,7 @@ priv fn nav_group(state: UiState, p: Palette, title: str, rows: Vec<(str, str, s
 priv fn sidebar(state: UiState, p: Palette) -> bloodui.Div {
     let col = bloodui.div().flex().flex_col().w(.Px(SIDEBAR_WIDTH)).h_full().bg(p.frame)
     col = col.child(bloodui.div().flex().flex_row().items_center().h(.Px(HEADER_HEIGHT)).flex_none().pt(FRAME_GAP).px(12.0).gap(6.0)
-        .child(tx_w("Emc²", 17.0, p.ink, .Semibold)))
+        .child(bloodui.Svg.new(if p.dark { "brand-lumen".clone() } else { "brand-mass".clone() }, bloodui.size(bloodui.px(82.0), bloodui.px(21.0)))))
     let nav = bloodui.div().flex().flex_col().flex_1().min_h(.Px(0.0)).px(12.0).pt(8.0).pb(16.0).gap(1.0)
     let compose = bloodui.div().id(el("compose")).flex().flex_row().items_center().w_full().h(.Px(32.0)).px(10.0).gap(8.0)
         .rounded(p.radius).bg(p.raised).border_1().border_color(p.rule).cursor_pointer()
@@ -897,34 +899,36 @@ priv fn today_page(state: UiState, p: Palette) -> bloodui.Div {
     let col = bloodui.div().flex().flex_col().flex_1().px(28.0).py(20.0).gap(8.0)
     col = col.child(bloodui.div().flex().flex_row().items_center().gap(10.0)
         .child(tx_w("Today", FORM_TITLE_SIZE, p.ink, .Semibold))
-        .child(tx("${counts.0} open  ${counts.1} waiting  ${counts.2} completed", 11.5, p.muted))
         .child(spacer())
         .child(btn("today:track", "Track selected message", p, false)))
-    for (key, title) in [("open", "Open"), ("waiting", "Waiting"), ("completed", "Completed")] {
-        col = col.child(tx(title.clone(), 12.0, p.muted))
-        let items = emc2.commitments_in(state.ws.clone(), key.clone())
-        if items.len() == 0u64 { col = col.child(tx("Nothing here", 11.5, p.muted)) }
-        for c in items {
-            let row = bloodui.div().flex().flex_row().items_center().w_full().gap(8.0).px(8.0).py(6.0)
-                .rounded(6.0).bg(p.soft)
-                .child(tx(c.title.clone(), 13.0, p.ink))
-                .child(tx(c.reason.clone(), 11.0, p.muted))
-                .child(spacer())
-            if !c.sourceMessageId.is_empty() { row = row.child(btn("row:${c.sourceMessageId}", "Open mail", p, false)) }
-            if key == "completed" {
-                row = row.child(btn("today:reopen:${c.id}", "Reopen", p, false))
-            } else {
-                if key == "open" { row = row.child(btn("today:waiting:${c.id}", "Waiting", p, false)) }
-                row = row.child(btn("today:done:${c.id}", "Complete", p, true))
-            }
-            col = col.child(row)
+    let active = if state.today_tab.is_empty() { "open".clone() } else { state.today_tab.clone() }
+    let tabs = seg_bar(p)
+        .child(seg_item("today:tab:open", "Open · ${counts.0}", p, active == "open"))
+        .child(seg_item("today:tab:waiting", "Waiting · ${counts.1}", p, active == "waiting"))
+        .child(seg_item("today:tab:completed", "Completed · ${counts.2}", p, active == "completed"))
+    col = col.child(tabs)
+    let items = emc2.commitments_in(state.ws.clone(), active.clone())
+    if items.len() == 0u64 { col = col.child(tx("Nothing here", BODY_SIZE, p.muted)) }
+    for c in items {
+        let row = bloodui.div().flex().flex_row().items_center().w_full().gap(8.0).px(10.0).py(6.0)
+            .rounded(p.card_radius).bg(p.soft)
+            .child(tx(c.title.clone(), BODY_SIZE, p.ink))
+            .child(tx(c.reason.clone(), PREVIEW_SIZE, p.muted))
+            .child(spacer())
+        if !c.sourceMessageId.is_empty() { row = row.child(btn("row:${c.sourceMessageId}", "Open mail", p, false)) }
+        if active == "completed" {
+            row = row.child(btn("today:reopen:${c.id}", "Reopen", p, false))
+        } else {
+            if active == "open" { row = row.child(btn("today:waiting:${c.id}", "Waiting", p, false)) }
+            row = row.child(btn("today:done:${c.id}", "Complete", p, true))
         }
+        col = col.child(row)
     }
-    col = col.child(tx("Reply reminders", 12.0, p.muted))
-    if state.ws.reminders.len() == 0u64 { col = col.child(tx("No reminders", 11.5, p.muted)) }
+    col = col.child(tx("Reply reminders", PREVIEW_SIZE, p.muted))
+    if state.ws.reminders.len() == 0u64 { col = col.child(tx("No reminders", PREVIEW_SIZE, p.muted)) }
     for r in state.ws.reminders {
-        let row = bloodui.div().flex().flex_row().items_center().gap(6.0).px(8.0).py(4.0).rounded(6.0).bg(p.soft)
-        row = row.child(tx("${r.dueDate}  ${r.note}  ${if r.done { "done" } else { "open" }}", 11.5, p.body))
+        let row = bloodui.div().flex().flex_row().items_center().gap(6.0).px(10.0).py(4.0).rounded(p.card_radius).bg(p.soft)
+        row = row.child(tx("${r.dueDate}  ${r.note}  ${if r.done { "done" } else { "open" }}", PREVIEW_SIZE, p.body))
         row = row.child(spacer())
         if !r.done { row = row.child(btn("reminder:done:${r.id}", "Done", p, false)) } else { row = row.child(btn("reminder:reopen:${r.id}", "Reopen", p, false)) }
         row = row.child(btn("reminder:delete:${r.id}", "Delete", p, false))

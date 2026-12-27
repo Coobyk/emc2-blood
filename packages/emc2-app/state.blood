@@ -73,6 +73,7 @@ pub struct UiState {
     pub attach_path: str = ""
     pub update_status: str = ""
     pub active_project: str = ""
+    pub today_tab: str = "open"
 }
 
 pub struct UiBinding { pub state: bloodui.Entity<UiState> }
@@ -558,7 +559,9 @@ pub fn handle_click(mut state: UiState, id: str) {
                 }
             }
             "today" => {
-                if rest.starts_with("done:") {
+                if rest.starts_with("tab:") {
+                    state.today_tab = rest[4u64..rest.len()].clone()
+                } else if rest.starts_with("done:") {
                     let cid = rest[5u64..rest.len()].clone()
                     let _ = emc2.complete_commitment(mut state.ws, cid)
                     state.toast = "Completed"; state.toast_error = false; state.dirtySave = true
