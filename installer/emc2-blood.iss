@@ -1,6 +1,8 @@
 ; Emc² Blood Windows installer (Inno Setup 6)
 #define AppName "Emc² Blood"
-#define AppVersion "0.5.1"
+#ifndef AppVersion
+  #define AppVersion "0.5.1"
+#endif
 #define AppPublisher "Coobyk"
 
 [Setup]
@@ -15,7 +17,7 @@ PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir=..
-OutputBaseFilename=emc2-blood-setup
+OutputBaseFilename=emc2-blood-setup-{#AppVersion}
 SetupIconFile=..\assets\brand\icon.ico
 UninstallDisplayIcon={app}\emc2.exe
 Compression=lzma

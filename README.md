@@ -2,12 +2,12 @@
 
 ## Download
 
-Latest builds (rolling from `main`):
+Latest builds (rolling from `main`, filenames carry the app version):
 
-- **Windows installer:** [emc2-blood-setup.exe](https://github.com/Coobyk/emc2-blood/releases/download/latest/emc2-blood-setup.exe)
-  · [portable zip](https://github.com/Coobyk/emc2-blood/releases/download/latest/emc2-blood-windows-x86_64.zip)
+- **Windows installer:** [emc2-blood-setup-0.5.1.exe](https://github.com/Coobyk/emc2-blood/releases/download/latest/emc2-blood-setup-0.5.1.exe)
+  · [portable zip](https://github.com/Coobyk/emc2-blood/releases/download/latest/emc2-blood-windows-x86_64-0.5.1.zip)
   · [SHA256SUMS-windows.txt](https://github.com/Coobyk/emc2-blood/releases/download/latest/SHA256SUMS-windows.txt)
-- **Linux x86_64:** [emc2-blood-linux-x86_64.tar.gz](https://github.com/Coobyk/emc2-blood/releases/download/latest/emc2-blood-linux-x86_64.tar.gz)
+- **Linux x86_64:** [emc2-blood-linux-x86_64-0.5.1.tar.gz](https://github.com/Coobyk/emc2-blood/releases/download/latest/emc2-blood-linux-x86_64-0.5.1.tar.gz)
   · [SHA256SUMS.txt](https://github.com/Coobyk/emc2-blood/releases/download/latest/SHA256SUMS.txt)
 - [Release page](https://github.com/Coobyk/emc2-blood/releases/latest)
 
