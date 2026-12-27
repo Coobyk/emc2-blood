@@ -1,5 +1,5 @@
 Workspace {
-    members: ["packages/emc2", "packages/emc2-cli", "packages/emc2-app"]
+    members: ["packages/emc2", "packages/emc2-cli", "packages/emc2-app", "vendor/bloodui"]
     toolchain: "0.0.24"
     grants: [
         Grant { via: ["http", "schedule"], caps: [.Clock] }

@@ -34,6 +34,7 @@ Name: "desktopicon"; Description: "Create a &desktop shortcut"; GroupDescription
 Source: "..\dist\emc2.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\dist\emc2-cli.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\dist\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\dist\fonts\*"; DestDir: "{app}\fonts"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\emc2.exe"

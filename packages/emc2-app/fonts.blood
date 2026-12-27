@@ -1,0 +1,48 @@
+namespace emc2app
+
+pub const GEIST_FAMILY: str = "Geist"
+
+priv fn font_search_dirs() -> Vec<str> needs { std.sys.Process } {
+    let dirs: Vec<str> = []
+    let flavor = std.path.host_flavor()
+    let exe = std.sys.Process.self_path() catch { _ => "" }
+    if !exe.is_empty() {
+        let base = std.path.parent_in(flavor, exe) catch { _ => "" }
+        if !base.is_empty() {
+            dirs.push(std.path.join_in(flavor, base.clone(), "fonts"))
+            dirs.push(std.path.join_in(flavor, std.path.join_in(flavor, base.clone(), "assets"), "fonts"))
+            let parent = std.path.parent_in(flavor, base.clone()) catch { _ => "" }
+            if !parent.is_empty() {
+                dirs.push(std.path.join_in(flavor, std.path.join_in(flavor, parent, "assets"), "fonts"))
+            }
+        }
+    }
+    dirs.push(std.path.join_in(flavor, "assets", "fonts"))
+    dirs
+}
+
+priv fn find_font_file(name: str) -> str needs { std.sys.Fs, std.sys.Process } {
+    let flavor = std.path.host_flavor()
+    for dir in font_search_dirs() {
+        let path = std.path.join_in(flavor, dir, name.clone())
+        if std.sys.Fs.exists(path.clone()) ?? false { return path }
+    }
+    ""
+}
+
+pub fn load_fonts(mut native: bloodui.NativeWindow) needs { ui.WindowHost, std.sys.Fs, std.sys.Process } {
+    let _ = native.window.load_embedded_font() catch { _ => 0u64 }
+    let regular = find_font_file("Geist-Regular.ttf")
+    if regular.is_empty() { return }
+    let medium = find_font_file("Geist-Medium.ttf")
+    let semibold = find_font_file("Geist-SemiBold.ttf")
+    let bold = find_font_file("Geist-Bold.ttf")
+    let _ = native.window.load_font_file(GEIST_FAMILY.clone(), .Normal, .Normal, regular.clone()) catch { _ => 0u64 }
+    if !medium.is_empty() { let _ = native.window.load_font_file(GEIST_FAMILY.clone(), .Medium, .Normal, medium.clone()) catch { _ => 0u64 } }
+    if !semibold.is_empty() { let _ = native.window.load_font_file(GEIST_FAMILY.clone(), .Semibold, .Normal, semibold.clone()) catch { _ => 0u64 } }
+    if !bold.is_empty() { let _ = native.window.load_font_file(GEIST_FAMILY.clone(), .Bold, .Normal, bold.clone()) catch { _ => 0u64 } }
+    let _ = native.register_face(bloodui.FACE_GEIST_REGULAR, regular.clone(), 0u8)
+    if !medium.is_empty() { let _ = native.register_face(bloodui.FACE_GEIST_MEDIUM, medium.clone(), 1u8) }
+    if !semibold.is_empty() { let _ = native.register_face(bloodui.FACE_GEIST_SEMIBOLD, semibold.clone(), 2u8) }
+    if !bold.is_empty() { let _ = native.register_face(bloodui.FACE_GEIST_BOLD, bold.clone(), 3u8) }
+}

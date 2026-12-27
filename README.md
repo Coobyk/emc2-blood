@@ -19,6 +19,7 @@ runtime, or web UI is used.
 
 - **Upstream source:** `collection-of-things/emc2` at commit `e2e05c1`
 - **License:** MIT (upstream `LICENSE` preserved)
+- **UI font:** [Geist](https://github.com/vercel/geist-font) (SIL OFL 1.1, `assets/fonts/OFL.txt`)
 - **Specification:** [`spec/`](spec/README.md)
 - **Parity report:** [`PARITY.md`](PARITY.md)
 
@@ -33,6 +34,8 @@ packages/
   emc2-app/   # native BloodUI desktop app
 spec/         # detailed specification package built from upstream analysis
 assets/brand/ # upstream MIT brand marks
+assets/fonts/ # bundled Geist font files (SIL OFL 1.1)
+vendor/bloodui/ # BloodUI at 150b63f with custom native font-face support
 ```
 
 ## Implemented

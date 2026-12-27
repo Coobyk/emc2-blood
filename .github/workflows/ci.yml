@@ -81,8 +81,10 @@ jobs:
           VERSION: ${{ steps.version.outputs.value }}
         run: |
           cp LICENSE dist/LICENSE
+          mkdir -p dist/fonts
+          cp assets/fonts/Geist-*.ttf assets/fonts/OFL.txt dist/fonts/
           archive="emc2-blood-linux-x86_64-${VERSION}.tar.gz"
-          tar -czf "$archive" -C dist emc2 emc2-cli LICENSE
+          tar -czf "$archive" -C dist emc2 emc2-cli LICENSE fonts
           sha256sum "$archive" > SHA256SUMS.txt
           echo "archive=$archive" >> "$GITHUB_OUTPUT"
         id: package
@@ -208,6 +210,9 @@ jobs:
           VERSION: ${{ steps.version.outputs.value }}
         run: |
           Copy-Item LICENSE dist\LICENSE
+          New-Item -ItemType Directory -Force -Path dist\fonts | Out-Null
+          Copy-Item assets\fonts\Geist-*.ttf dist\fonts\
+          Copy-Item assets\fonts\OFL.txt dist\fonts\
           $zip = "emc2-blood-windows-x86_64-$env:VERSION.zip"
           Compress-Archive -Path dist\* -DestinationPath $zip -Force
           "zip=$zip" >> $env:GITHUB_OUTPUT

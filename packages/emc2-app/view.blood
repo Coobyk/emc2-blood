@@ -51,7 +51,7 @@ pub fn palette(state: UiState) -> Palette {
 }
 
 priv fn tx(text: str, size: f32, color: bloodui.Rgba) -> bloodui.TextElement {
-    bloodui.text(text.clone()).font_size(bloodui.px(size)).text_color(color)
+    bloodui.text(text.clone()).font(bloodui.Font { family: GEIST_FAMILY }).font_size(bloodui.px(size)).text_color(color)
 }
 
 priv fn el(id: str) -> bloodui.ElementId { bloodui.ElementId.new(id.clone()) }

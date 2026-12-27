@@ -152,7 +152,7 @@ priv fn run_app() -> u8 needs { ui.WindowHost, std.sys.Host, http.Client } {
             return 2u8
         }
     }
-    let _ = native.window.load_embedded_font() catch { _ => 0u64 }
+    load_fonts(mut native)
     let app = bloodui.App.new()
     let entity = try { app.new_entity(initial)? } catch {
         _ => { let _ = std.sys.Stdio.eprintln("emc2: could not allocate app state"); app.close(); return 2u8 }
